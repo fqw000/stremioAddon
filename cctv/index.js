@@ -9,18 +9,29 @@ const logPage = require('./lib/log-page');
 const h5e = require('./lib/h5e-decryptor');
 const os = require('os');
 
-// 最近一次客户端请求的 host（用于构造 stream 里的解密代理绝对 URL）。
-let lastSeenHost = '';
+// 解密代理绝对 URL 的 host 解析（两种运行模式共用）：
+// 1) node index.js 长驻进程：取本次请求的 Host（局域网 IP:7120）；
+// 2) Vercel Serverless：取本次请求的 Host（*.vercel.app）+ x-forwarded-proto=https。
+// 用 ALS 请求上下文传递，避免全局变量在并发请求间串 host。
+function currentRequestOrigin() {
+  const store = (typeof logger.getStore === 'function') ? (logger.getStore() || {}) : {};
+  return store.proxyHost ? { host: store.proxyHost, proto: store.proxyProto } : null;
+}
 
-function withScheme(host) {
+function withScheme(host, proto) {
   const h = String(host || '').replace(/\/+$/, '');
   if (!h) return '';
-  return /^https?:\/\//i.test(h) ? h : `http://${h}`;
+  if (/^https?:\/\//i.test(h)) return h;
+  const scheme = /^https$/i.test(String(proto || '')) ? 'https' : 'http';
+  return `${scheme}://${h}`;
 }
 
 function getProxyBase() {
-  if (process.env.ADDON_HOST) return `${withScheme(process.env.ADDON_HOST)}/h5e`;
-  if (lastSeenHost) return `${withScheme(lastSeenHost)}/h5e`;
+  const info = currentRequestOrigin();
+  if (process.env.ADDON_HOST) {
+    return `${withScheme(process.env.ADDON_HOST, info && info.proto)}/h5e`;
+  }
+  if (info && info.host) return `${withScheme(info.host, info.proto)}/h5e`;
   let ip = '127.0.0.1';
   for (const addrs of Object.values(os.networkInterfaces())) {
     const found = (addrs || []).find(a => a.family === 'IPv4' && !a.internal);
@@ -485,11 +496,21 @@ app.use((req, res, next) => {
   const reqId = logger.nextId();
   req.__reqId = reqId;
   const noisy = isNoisyLogPath(req.path);
+  // 记录本次请求的绝对来源，供 stream 生成解密代理 URL（Vercel 下协议来自 x-forwarded-proto）。
+  const headers = req.headers || {};
+  const forwardedProto = String(headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const proxyProto = forwardedProto || req.protocol || 'http';
+  // Vercel 的 backend launcher 会用内部 127.0.0.1:<随机端口> 改写 Host 头，
+  // 真正的外部域名在 x-forwarded-host，必须优先取它，否则代理 URL 指向不可达地址。
+  const forwardedHost = String(headers['x-forwarded-host'] || '').split(',')[0].trim();
+  const proxyHost = forwardedHost || req.get('host') || '';
   logger.run({
     force: !!cfg.debug && !noisy,
     silent: noisy,
     reqId,
-    consoleLevel: 20
+    consoleLevel: 20,
+    proxyHost,
+    proxyProto
   }, () => next());
 });
 
@@ -669,8 +690,13 @@ function decodeProxyUrl(encoded) {
 }
 
 function proxyBase(req) {
-  const host = req.get('host') || `127.0.0.1:${process.env.PORT || 7120}`;
-  return `${withScheme(host)}/h5e`;
+  const headers = req.headers || {};
+  const forwardedProto = String(headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const proto = forwardedProto || req.protocol || 'http';
+  if (process.env.ADDON_HOST) return `${withScheme(process.env.ADDON_HOST, proto)}/h5e`;
+  const forwardedHost = String(headers['x-forwarded-host'] || '').split(',')[0].trim();
+  const host = forwardedHost || req.get('host') || `127.0.0.1:${process.env.PORT || 7120}`;
+  return `${withScheme(host, proto)}/h5e`;
 }
 
 function encodeProxyUrl(url) {
@@ -769,9 +795,22 @@ app.get('/h5e/ts/:encoded', async (req, res) => {
 // SDK 路由必须最后挂载；带 config 前缀的 catalog/meta/stream 由它解析 args.config
 app.use(getRouter(builder.getInterface()));
 
-const port = parseInt(process.env.PORT || '7120', 10);
-app.listen(port, () => {
-  console.log(`央视片库 addon 已启动: http://127.0.0.1:${port}/manifest.json`);
-  console.log(`配置页: http://127.0.0.1:${port}/configure`);
-  console.log('运行日志：默认关闭（配置页可开启，或 /api/logs?enable=1 临时开启）');
-});
+// 双模式运行：
+//   node index.js  → 直接监听端口（本地/局域网长驻进程）
+//   Vercel 函数    → api/index.js require 本文件，只复用 app，由平台接管请求，不 listen
+if (require.main === module) {
+  const port = parseInt(process.env.PORT || '7120', 10);
+  app.listen(port, () => {
+    console.log(`央视片库 addon 已启动: http://127.0.0.1:${port}/manifest.json`);
+    console.log(`配置页: http://127.0.0.1:${port}/configure`);
+    console.log('运行日志：默认关闭（配置页可开启，或 /api/logs?enable=1 临时开启）');
+  });
+}
+
+// Vercel @vercel/backends 把根目录 index.js 当作 Express 后端入口：
+// 它直接 require 本文件并把导出当作 (req, res) handler，因此必须导出 app 本身。
+// 附加属性保留给 api/index.js 等本地复用场景。
+module.exports = app;
+module.exports.app = app;
+module.exports.manifest = manifest;
+module.exports.builder = builder;

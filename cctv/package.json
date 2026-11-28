@@ -5,9 +5,12 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "dev": "node index.js"
+    "dev": "node index.js",
+    "vercel:dev": "vercel dev",
+    "deploy": "vercel --prod"
   },
   "dependencies": {
+    "express": "^4.22.3",
     "stremio-addon-sdk": "^1.6.10"
   },
   "engines": {

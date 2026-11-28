@@ -28,7 +28,9 @@
 
 该专区流质量也确实更高：master m3u8 提供 **1920×1080（4000kbps）** 与 **1280×720（2048kbps）** 两档，stream 名称按真实分辨率显示。
 
-## 启动
+## 启动（两种模式共用同一套代码）
+
+### 模式 A：本地/局域网长驻进程
 
 ```bash
 npm install
@@ -40,6 +42,17 @@ node index.js
 ```bash
 PORT=7777 node index.js
 ```
+
+### 模式 B：Vercel 托管
+
+项目走 Vercel 对 Express 的原生支持（`@vercel/backends` 把根目录 `index.js` 识别为后端入口）。`vercel.json` 仅声明区域，不需要自定义 rewrites 或 `api/` 目录。`node index.js` 只在直接运行时才 `listen`，`module.exports = app` 供 Vercel 作为 handler 使用，两种模式共用同一套路由与业务逻辑。
+
+- 本地模拟线上环境：`npx vercel dev`（默认 `http://localhost:3000`）
+- 部署：`npx vercel --prod`
+
+解密代理 URL 会按请求自动选择 host 与协议：Vercel 下从 `x-forwarded-host` / `x-forwarded-proto` 取外部域名与 `https`，生成为 `https://<域名>/h5e/...`；局域网下取请求的 `Host`（如 `192.168.x.x:7120`）。如需显式指定，设置 `ADDON_HOST` 环境变量（可省略协议，按当前请求协议补全）。`index.js` 在 Vercel 下由构建器自动完成依赖追踪，`public/` 配置页与 wasm 解密器都会打进函数包。
+
+> 注意：Vercel 函数有执行时长与响应体大小限制，真 1080P 的 TS 分片解密代理可能触及上限。生产环境建议关闭「解密代理」，返回原始 h5e URL 由电视端原生解密；本地局域网模式可保持代理开启。
 
 ## 在 Stremio 中安装
 
