@@ -1,9 +1,9 @@
-// 本地开发/验证服务器（仅 Node 环境使用；Edge 入口仍为 api/index.js）
+// 本地开发/验证服务器（仅 Node 环境使用；线上入口为 api/index.js Serverless Function）
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import handler from './api/index.js';
+import { handleRequest } from './src/handler/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(__dirname, 'public');
@@ -44,12 +44,20 @@ const server = http.createServer(async (req, res) => {
   if (req.headers['content-type']) headers['content-type'] = req.headers['content-type'];
 
   try {
-    const request = new Request(`http://${HOST}:${PORT}${req.url}`, {
+    // Vercel rewrite 把原始路径编码进 __path（如 /api/index?__path=/manifest.json&cfg=...），
+    // 还原成 handler 期望的真实 pathname；本地直连时 req.url 已是真实路径，无需处理。
+    const incoming = new URL(req.url, `http://${HOST}:${PORT}`);
+    const originalPath = incoming.searchParams.get('__path');
+    if (originalPath) {
+      incoming.pathname = originalPath;
+      incoming.searchParams.delete('__path');
+    }
+    const request = new Request(incoming.toString(), {
       method: req.method,
       headers,
       body: ['GET', 'HEAD'].includes(req.method) ? undefined : body,
     });
-    const response = await handler(request);
+    const response = await handleRequest(request);
     const outHeaders = Object.fromEntries(response.headers);
     res.writeHead(response.status, outHeaders);
     res.end(Buffer.from(await response.arrayBuffer()));

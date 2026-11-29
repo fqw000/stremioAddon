@@ -187,10 +187,11 @@ tt0133093                    IMDb ID（movie / series，走映射层）
 
 前缀随来源变化：`htvb{listId}` / `htvx{hash}` / `htvm{hash}`，并在 manifest 的 `meta`/`stream` 资源 `idPrefixes` 中声明。
 
-## 工程结构（Edge Runtime 兼容）
+## 工程结构（Node.js / Web Standard API 兼容，Vercel Serverless Function）
 
 ```
-api/index.js          Vercel Edge 单入口
+api/index.js          Vercel API 入口（Web Standard fetch；还原 __path）
+server.js             本地开发服务器 + Vercel backends builder 的生产入口（还原 __path）
 src/config.js         配置合并与来源前缀
 src/cache.js          L1 内存 + 可选 L2 Upstash REST（统一 prefixKey / inflight / 负缓存）
 src/logger.js         分级日志 / 事项分区 / 终端配色 / 请求 id / 环形缓冲(2000，仅 debug 写入) / 限频汇总 / 脱敏 / NOOP_LOGGER
@@ -201,12 +202,17 @@ src/tmdb.js           TMDB/Cinemeta 映射与中文元数据（双向 ID、片�
 src/tmdb-web.js       TMDB 中文网页兜底解析（免 Key 拿中文标题/简介/海报）
 src/handler/*         catalog / meta / stream / subtitles / 路由分发
 public/configure.html 配置页
-server.js             本地 Node 开发服务器（Edge 之外）
 health.js             端到端回归
-vercel.json           Vercel 路由
+vercel.json           Vercel 路由（rewrite + __path 还原）
 ```
 
-部署到 Vercel：导入本目录，`vercel --prod`；`vercel.json` 已配置 `/configure` 重写与 Edge 运行时。可选设置 `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` 启用 L2 缓存（大目录只走 L1，避免单值超限）。
+部署到 Vercel：导入本目录（Root Directory = `hypertv`），`vercel --prod`。项目 `framework=node` 时 Vercel 用 `@vercel/backends` builder，以 `server.js` 作为生产函数入口（构建产物 `functions/index.func`），`api/index.js` 作为 API 形式入口保留；两者都还原 `__path` 后调用 `src/handler`。
+
+**路由约定**：`vercel.json` 把 `/manifest.json`、`/catalog/*`、`/meta/*`、`/stream/*`、`/subtitles/*`、`/health`、`/` 统一 rewrite 到 `/api/index?__path=/原始路径`；入口（`server.js` / `api/index.js`）读出 `__path` 还原成原始 pathname（保留 `cfg` 等 query）后再分发。这样 Stremio 校验的 `/manifest.json` 会命中函数而非 404。`/configure` 单独 rewrite 到静态 `configure.html`。
+
+> **排障记录（线上 `/manifest.json` 404 的真正根因）**：`vercel.json` 里曾有 `"buildCommand": ""`，Vercel 把它当作「无需构建」，产物只含 `@vercel/static`（仅 `public/**`），**完全没有函数**，所以所有动态路由都是平台级 `NOT_FOUND`，而静态 `/configure` 正常。**修复**：删除 `buildCommand` 字段，让 builder 自动检测；本地 `vercel build` 后 `builds.json` 应同时出现 `@vercel/static` 与 `@vercel/backends`，`functions/index.func/.vc-config.json` 存在。可用 `vercel build` 离线核对产物再部署。另注意：`__path` 还原必须在生产入口里实现，否则 rewrite 后的请求会落在 `/api/index` 而被判 404。
+
+可选设置 `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` 启用 L2 缓存（大目录只走 L1，避免单值超限）。
 
 ## 已知限制
 
@@ -216,7 +222,7 @@ vercel.json           Vercel 路由
 - 字幕是否有中/英资源取决于上游 OpenSubtitles v3 镜像；无对应字幕时返回空数组，插件不会返回其他语种。剧集必须带 `:S:E` 查询（不带季集时自动兜底第 1 季第 1 集）；季集查询无中英字幕时会再试一次无季集查询，多数剧集上游仍返回 0 条，属上游限制。日志里的「上游返回 N 条，中英 M 条」可直接区分是 ID 映射失败还是上游确实没有中英字幕——例如 `tt0903747:1:1` 上游 89 条但只有 7 条英文、无中文，配置 `subtitleLang=zh` 时返回空属正常。
 - TMDB 缓存键包含 Key/代理身份，避免无 Key 的失败结果污染带 Key 请求；映射成功缓存 7 天、失败缓存 1 小时。
 - 内置列表部分剧集的分集缺少 `container_extension`；新域名实测 `.mp4` 兜底可正常播放（206 / `video/mp4`），已不再跳过。
-- 首次冷启动需拉取约 10 MB 电影 / 5 MB 剧集列表，本地约 5~10 秒；Vercel Edge 的 25 秒首字节限制下建议配置 L2 缓存或缩小目录。
+- 首次冷启动需拉取约 10 MB 电影 / 5 MB 剧集列表，本地约 5~10 秒；Serverless 冷启动 + 大目录建议配置 L2 缓存或缩小目录。
 - 非 HTTPS 或 HLS/TS 流的 `behaviorHints.notWebReady=true`，建议使用 Stremio Desktop / Android / iOS Lite；Web 端依赖浏览器解码能力。
 
 接口契约以 `doc/HypeTv-接口文档-新域名20261126.md` 为准（旧域名文档仅作历史参考）。
