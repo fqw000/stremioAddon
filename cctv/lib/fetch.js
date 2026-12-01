@@ -20,10 +20,11 @@ function cacheSet(key, value, ttlMs) {
 async function httpGet(url, options = {}) {
   // 网络级错误（fetch failed / SSL 重协商抖动 / 超时）重试 1 次；
   // HTTP 4xx/5xx 不重试（404 多为节目下线，重试无意义）。
+  // noRetry: stream 路径等对延迟敏感的场景可关闭重试，避免超时翻倍拖垮函数。
   try {
     return await httpGetOnce(url, options);
   } catch (e) {
-    if (/^HTTP \d+/.test(e.message || '')) throw e;
+    if (options.noRetry || /^HTTP \d+/.test(e.message || '')) throw e;
     logger.warn('UPSTREAM', '← 网络异常，重试 1 次', { upstreamUrl: url, error: e.message });
     return httpGetOnce(url, options);
   }
@@ -111,11 +112,11 @@ function extractRedirectTarget(html, baseUrl) {
 }
 
 // 抓取 HTML 页面并跟随 JS / meta-refresh 跳转，返回最终页面与跳转链。
-async function httpGetPage(url, { timeout = 15000, ttl = 0, maxRedirects = 5 } = {}) {
+async function httpGetPage(url, { timeout = 15000, ttl = 0, maxRedirects = 5, noRetry = false } = {}) {
   let current = url;
   const redirects = [];
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    const html = await httpGet(current, { timeout, ttl });
+    const html = await httpGet(current, { timeout, ttl, noRetry });
     const target = extractRedirectTarget(html, current);
     if (!target) return { html, finalUrl: current, redirects };
     redirects.push({ from: current, to: target });

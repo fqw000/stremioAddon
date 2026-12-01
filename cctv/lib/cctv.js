@@ -634,8 +634,12 @@ async function get4KAlbumMeta(url) {
 // ---------- stream ----------
 // 返回 guid + 最终页面 URL。老旧分集 URL 可能是 JS 跳转桩页，
 // httpGetPage 会跟随到真实页面后再解析 guid。
-async function resolveEpisodePage(url) {
-  const { html, finalUrl, redirects } = await httpGetPage(url, { timeout: 15000, ttl: VIDEO_TTL });
+async function resolveEpisodePage(url, opts = {}) {
+  const { html, finalUrl, redirects } = await httpGetPage(url, {
+    timeout: opts.timeout || 15000,
+    ttl: VIDEO_TTL,
+    noRetry: !!opts.noRetry
+  });
   const m = html.match(/var\s+guid\s*=\s*"([0-9a-f]{32})"/i) ||
     html.match(/\bguid\s*=\s*"([0-9a-f]{32})"/i);
   return {
@@ -713,16 +717,36 @@ const TIER_RESOLUTION = {
 // 播放表现为花屏。因此改为从 master 读取档位信息，但用稳定域名 + /asp/hls/ 路径重建 URL。
 const STABLE_HLS_HOST = 'https://hls.cntv.lxdns.com';
 
-function buildStableTierUrl(guid, code) {
-  return `${STABLE_HLS_HOST}/asp/hls/${code}/0303000a/3/default/${guid}/${code}.m3u8`;
+// 央视播放 API 按请求地域下发不同 CDN 域名：国内多为 lxdns.com，
+// 海外节点（如 Vercel）多为 cdn20.com。硬编码单一域名会导致海外部署
+// 所有档位探测失败/挂起。这里从本次 API 返回的 hls_url 提取源站 host，
+// 作为稳定路径的首选域名，失败再回退历史稳定域名。
+function hlsHostFrom(data) {
+  const url = data && (data.hls_url || (data.manifest && data.manifest.hls_enc_url));
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    return `${u.protocol}//${u.host}`;
+  } catch (e) { return null; }
 }
 
-// 快速探测某个档位在稳定路径上是否真实可用（读 m3u8 头部，不下载分片）
-async function tierAvailable(guid, code) {
-  try {
-    const body = await httpGet(buildStableTierUrl(guid, code), { timeout: 10000, ttl: STREAM_TTL });
-    return /^#EXTM3U/.test(body) && /\.ts/.test(body);
-  } catch (e) { return false; }
+function buildStableTierUrl(guid, code, host) {
+  const h = host || STABLE_HLS_HOST;
+  return `${h}/asp/hls/${code}/0303000a/3/default/${guid}/${code}.m3u8`;
+}
+
+// 快速探测某个档位在稳定路径上是否真实可用（读 m3u8 头部，不下载分片）。
+// hosts 按优先级排列；关闭重试（noRetry）避免单次超时翻倍拖垮函数。
+async function tierAvailable(guid, code, hosts) {
+  const candidates = (hosts || []).filter(Boolean);
+  if (!candidates.includes(STABLE_HLS_HOST)) candidates.push(STABLE_HLS_HOST);
+  for (const h of candidates) {
+    try {
+      const body = await httpGet(buildStableTierUrl(guid, code, h), { timeout: 6000, ttl: STREAM_TTL, noRetry: true });
+      if (/^#EXTM3U/.test(body) && /\.ts/.test(body)) return { ok: true, host: h };
+    } catch (e) { /* 尝试下一个 host */ }
+  }
+  return { ok: false, host: null };
 }
 
 // 从 master 中提取 guid（路径末段）和可用档位；master 可能来自 enc 或 hls_url，
@@ -742,7 +766,7 @@ async function buildQualityStreams(data) {
   let codes = [];
   for (const masterUrl of masters) {
     try {
-      const body = await httpGet(masterUrl, { timeout: 12000, ttl: STREAM_TTL });
+      const body = await httpGet(masterUrl, { timeout: 8000, ttl: STREAM_TTL, noRetry: true });
       const qualities = parseMasterPlaylist(body, masterUrl);
       for (const q of qualities) {
         const m = q.url.match(/\/hls\/(\d+)\//);
@@ -754,19 +778,29 @@ async function buildQualityStreams(data) {
   // 兜底：常规四档
   if (!codes.length) codes = ['2000', '1200', '850', '450'];
 
-  // 逐个探测稳定路径上真实存在的档位（并发）
-  const checks = await mapLimit(codes, 5, async code => ({
-    code, ok: await tierAvailable(guid, code)
-  }));
-  const usable = checks.filter(c => c.ok).map(c => c.code);
+  // 地域自适应 host：优先 API 下发的域名，其次历史稳定域名。
+  const dynamicHost = hlsHostFrom(data);
+  const hosts = [dynamicHost, STABLE_HLS_HOST].filter(Boolean);
+
+  // 逐个探测稳定路径上真实存在的档位（并发，短超时不重试）
+  const checks = await mapLimit(codes, 6, async code => {
+    const r = await tierAvailable(guid, code, hosts);
+    return { code, ...r };
+  });
+  const usable = checks.filter(c => c.ok);
   if (!usable.length) return [];
+
+  // 选出命中最多档位的 host 作为统一 host（保证同一来源，避免混用）。
+  const hostVotes = {};
+  for (const c of usable) hostVotes[c.host] = (hostVotes[c.host] || 0) + 1;
+  const finalHost = Object.keys(hostVotes).sort((a, b) => hostVotes[b] - hostVotes[a])[0] || STABLE_HLS_HOST;
 
   // 按码率降序，用稳定路径生成流；清晰度名称按该档真实分辨率标注
   return usable
-    .map(code => ({ code, ...(TIER_RESOLUTION[code] || { bandwidth: parseInt(code, 10) * 1000 }) }))
+    .map(c => ({ code: c.code, ...(TIER_RESOLUTION[c.code] || { bandwidth: parseInt(c.code, 10) * 1000 }) }))
     .sort((a, b) => b.bandwidth - a.bandwidth)
     .map(t => ({
-      url: buildStableTierUrl(guid, t.code),
+      url: buildStableTierUrl(guid, t.code, finalHost),
       name: qualityName(t),
       _real: t.width ? `${t.width}x${t.height}` : '',
       _bandwidth: t.bandwidth,
@@ -790,18 +824,18 @@ async function buildHdStreams(data) {
   for (const masterUrl of masters) {
     let qualities = [];
     try {
-      const body = await httpGet(masterUrl, { timeout: 12000, ttl: STREAM_TTL });
+      const body = await httpGet(masterUrl, { timeout: 8000, ttl: STREAM_TTL, noRetry: true });
       qualities = parseMasterPlaylist(body, masterUrl);
     } catch (e) { continue; }
     if (!qualities.length) continue;
-    // 每个 master 的档位探测后收集
-    const checks = await mapLimit(qualities, 5, async q => {
+    // 每个 master 的档位探测后收集（短超时不重试）
+    const checks = await mapLimit(qualities, 6, async q => {
       const code = (q.url.match(/\/hls\/(\d+)\//) || [])[1] || '';
       if (!code || seen.has(code)) return null;
       seen.add(code);
       let ok = false;
       try {
-        const b = await httpGet(q.url, { timeout: 10000, ttl: STREAM_TTL });
+        const b = await httpGet(q.url, { timeout: 6000, ttl: STREAM_TTL, noRetry: true });
         ok = /^#EXTM3U/.test(b) && /\.ts/.test(b);
       } catch (e) { ok = false; }
       if (!ok) return null;
@@ -850,8 +884,14 @@ async function getStreamsForEpisode(episodeUrl) {
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
-  // 步骤 A：解析 guid（可能要先跟随 JS 跳转桩页）
-  const page = await resolveEpisodePage(episodeUrl);
+  // 步骤 A：解析 guid（可能要先跟随 JS 跳转桩页）。短超时不重试，避免挂起。
+  let page;
+  try {
+    page = await resolveEpisodePage(episodeUrl, { timeout: 8000, noRetry: true });
+  } catch (e) {
+    logger.error('STREAM', '步骤 2a 页面解析异常', { episodeUrl, error: e.message });
+    return [];
+  }
   if (page.redirects.length) {
     logger.info('STREAM', '步骤 2a 老旧 URL 已跟随 JS 跳转到真实页面', {
       episodeUrl, finalUrl: page.finalUrl, hops: page.redirects.length
@@ -866,11 +906,11 @@ async function getStreamsForEpisode(episodeUrl) {
     return [];
   }
 
-  // 步骤 B：调用央视播放 API
+  // 步骤 B：调用央视播放 API。短超时不重试。
   const apiUrl = VIDEO_API + guid;
   let data;
   try {
-    data = await httpGetJson(apiUrl, { timeout: 15000 });
+    data = await httpGetJson(apiUrl, { timeout: 8000, noRetry: true });
   } catch (e) {
     logger.error('STREAM', '步骤 2b 失败：播放 API 请求/解析异常', {
       apiUrl, episodeUrl, guid, error: e.message
@@ -885,12 +925,14 @@ async function getStreamsForEpisode(episodeUrl) {
     });
   }
 
-  // 步骤 C：生成稳定源 + 网页解密源
-  const stable = await buildQualityStreams(data || {});
-  const hd = await buildHdStreams(data || {});
+  // 步骤 C：生成稳定源 + 网页解密源（并行，缩短总耗时）
+  const [stable, hd] = await Promise.all([
+    buildQualityStreams(data || {}).catch(() => []),
+    buildHdStreams(data || {}).catch(() => [])
+  ]);
   let streams = [...stable, ...hd];
 
-  // 最终降级：从 chapters 取可用直链
+  // 兜底 1：从 chapters 取可用直链
   if (!streams.length && data && data.video) {
     for (const key of ['chapters4', 'chapters3', 'chapters2', 'chapters']) {
       const ch = data.video[key];
@@ -898,6 +940,26 @@ async function getStreamsForEpisode(episodeUrl) {
         streams = [{ url: ch[0].url, name: '标准', _source: 'fallback' }];
         break;
       }
+    }
+  }
+
+  // 兜底 2（关键）：播放 API 已成功返回，说明该集有官方 master 播放地址。
+  // 即使档位探测在海外节点全部失败/超时，也要把 master 直接作为一条流返回，
+  // 让播放器自行选档，绝不再返回空数组。这解决"电视剧 stream 为空"的核心问题。
+  if (!streams.length && data) {
+    const master = data.hls_url || (data.manifest && (data.manifest.hls_h5e_url || data.manifest.hls_enc_url));
+    if (master) {
+      streams = [{
+        url: master,
+        name: '标准（官方播放地址）',
+        behaviorHints: { notWebReady: false },
+        _source: 'master-fallback',
+        ...(/\/asp\/h5e\//.test(master) ? { _needsDecrypt: true } : {})
+      }];
+      logger.warn('STREAM', '步骤 2c 启用 master 兜底流（档位探测均失败）', {
+        apiUrl, guid, master,
+        reason: '海外节点访问 CDN 档位探测失败，直接返回官方 master 由播放器选档'
+      });
     }
   }
   if (!streams.length) {
