@@ -600,6 +600,44 @@ function sendManifest(req, res) {
 app.get('/manifest.json', sendManifest);
 app.get('/:config/manifest.json', sendManifest);
 
+// ---------- 临时诊断：stream 各步骤耗时与结果（排查线上返回 0） ----------
+app.get('/_diag/stream', async (req, res) => {
+  const url = req.query.url;
+  const out = { url, steps: {} };
+  if (!url) return res.status(400).json({ error: 'missing url' });
+  try {
+    const fetchLib = require('./lib/fetch');
+    const { resolveEpisodePage } = require('./lib/cctv');
+    let t = Date.now();
+    try {
+      const page = await resolveEpisodePage(url);
+      out.steps.page = { ms: Date.now() - t, guid: page.guid, finalUrl: page.finalUrl, redirects: page.redirects.length, htmlLength: page.htmlLength };
+      t = Date.now();
+      if (page.guid) {
+        try {
+          const apiUrl = 'https://vdn.apps.cntv.cn/api/getHttpVideoInfo.do?pid=' + page.guid;
+          const d = await fetchLib.httpGetJson(apiUrl, { timeout: 12000 });
+          out.steps.api = { ms: Date.now() - t, ok: true, keys: Object.keys(d || {}), hls_url: d && d.hls_url, manifest: d && d.manifest };
+        } catch (e) {
+          out.steps.api = { ms: Date.now() - t, ok: false, error: e.message };
+        }
+      }
+    } catch (e) {
+      out.steps.page = { ms: Date.now() - t, ok: false, error: e.message };
+    }
+    t = Date.now();
+    try {
+      const s = await cctvLib.getStreamsForEpisode(url);
+      out.steps.streams = { ms: Date.now() - t, count: s.length, names: s.map(x => x.name) };
+    } catch (e) {
+      out.steps.streams = { ms: Date.now() - t, ok: false, error: e.message, stack: (e.stack || '').split('\n').slice(0, 4) };
+    }
+    res.json(out);
+  } catch (e) {
+    res.status(500).json({ error: e.message, stack: (e.stack || '').split('\n').slice(0, 5) });
+  }
+});
+
 // ---------- 在线自检 ----------
 app.get('/_diagnostics', async (req, res) => {
   const logId = logger.nextId();
