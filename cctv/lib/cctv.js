@@ -778,29 +778,28 @@ async function buildQualityStreams(data) {
   // 兜底：常规四档
   if (!codes.length) codes = ['2000', '1200', '850', '450'];
 
-  // 地域自适应 host：优先 API 下发的域名，其次历史稳定域名。
+  // 关键区分：探测 host ≠ 输出 host。
+  // - 探测：addon 在 Vercel 海外节点运行，用 API 下发的域名（cdn20）探测更快；
+  // - 输出：URL 是给国内电视客户端用的，只有 lxdns.com 的 asp/hls 客户端可播
+  //   （cdn20 的 asp/hls 返回 403）。因此输出 URL 永远用 STABLE_HLS_HOST。
   const dynamicHost = hlsHostFrom(data);
   const hosts = [dynamicHost, STABLE_HLS_HOST].filter(Boolean);
 
-  // 逐个探测稳定路径上真实存在的档位（并发，短超时不重试）
+  // 逐个探测档位是否存在（并发，短超时不重试）。探测失败不砍掉档位——
+  // lxdns 档位路径结构确定，探测只为标注真实分辨率，失败时仍按默认档位输出。
   const checks = await mapLimit(codes, 6, async code => {
     const r = await tierAvailable(guid, code, hosts);
     return { code, ...r };
   });
-  const usable = checks.filter(c => c.ok);
-  if (!usable.length) return [];
+  const detected = checks.filter(c => c.ok).map(c => c.code);
+  const usable = detected.length ? detected : codes;
 
-  // 选出命中最多档位的 host 作为统一 host（保证同一来源，避免混用）。
-  const hostVotes = {};
-  for (const c of usable) hostVotes[c.host] = (hostVotes[c.host] || 0) + 1;
-  const finalHost = Object.keys(hostVotes).sort((a, b) => hostVotes[b] - hostVotes[a])[0] || STABLE_HLS_HOST;
-
-  // 按码率降序，用稳定路径生成流；清晰度名称按该档真实分辨率标注
+  // 输出 URL 恒用 lxdns（客户端唯一可播域名）。
   return usable
-    .map(c => ({ code: c.code, ...(TIER_RESOLUTION[c.code] || { bandwidth: parseInt(c.code, 10) * 1000 }) }))
+    .map(code => ({ code, ...(TIER_RESOLUTION[code] || { bandwidth: parseInt(code, 10) * 1000 }) }))
     .sort((a, b) => b.bandwidth - a.bandwidth)
     .map(t => ({
-      url: buildStableTierUrl(guid, t.code, finalHost),
+      url: buildStableTierUrl(guid, t.code, STABLE_HLS_HOST),
       name: qualityName(t),
       _real: t.width ? `${t.width}x${t.height}` : '',
       _bandwidth: t.bandwidth,
@@ -947,18 +946,19 @@ async function getStreamsForEpisode(episodeUrl) {
   // 即使档位探测在海外节点全部失败/超时，也要把 master 直接作为一条流返回，
   // 让播放器自行选档，绝不再返回空数组。这解决"电视剧 stream 为空"的核心问题。
   if (!streams.length && data) {
-    const master = data.hls_url || (data.manifest && (data.manifest.hls_h5e_url || data.manifest.hls_enc_url));
-    if (master) {
+    // 用 lxdns 域名重建 master（客户端可播）；data.hls_url 的 cdn20 域名
+    // 对 asp/hls 路径返回 403，不能直接给客户端。
+    const master = `${STABLE_HLS_HOST}/asp/hls/main/0303000a/3/default/${guid}/main.m3u8?maxbr=2048`;
+    if (guid) {
       streams = [{
         url: master,
         name: '标准（官方播放地址）',
         behaviorHints: { notWebReady: false },
-        _source: 'master-fallback',
-        ...(/\/asp\/h5e\//.test(master) ? { _needsDecrypt: true } : {})
+        _source: 'master-fallback'
       }];
       logger.warn('STREAM', '步骤 2c 启用 master 兜底流（档位探测均失败）', {
         apiUrl, guid, master,
-        reason: '海外节点访问 CDN 档位探测失败，直接返回官方 master 由播放器选档'
+        reason: '海外节点探测失败，返回 lxdns master 由客户端播放器选档'
       });
     }
   }
