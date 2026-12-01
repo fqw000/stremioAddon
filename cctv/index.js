@@ -301,13 +301,13 @@ builder.defineStreamHandler(async args => {
     }
     logger.info('STREAM', '步骤 1/4 分集 URL 确定', { logId, episodeUrl, index, fallback });
 
-    // 总超时兜底：Vercel Hobby 函数约 10s 硬限制。给解析留 8s 预算，
+    // 总超时兜底：Vercel Hobby 函数约 10s 硬限制。给解析留 9s 预算，
     // 超时立即返回空数组而不是挂死到被平台杀掉（挂死时客户端拿不到任何响应）。
     let streams;
     try {
       streams = await Promise.race([
         getStreamsForEpisode(episodeUrl),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('STREAM_TIMEOUT_8S')), 8000))
+        new Promise((_, reject) => setTimeout(() => reject(new Error('STREAM_TIMEOUT_9S')), 9000))
       ]);
     } catch (e) {
       logger.error('STREAM', '步骤 2/4 解析超时或异常，返回空数组', {

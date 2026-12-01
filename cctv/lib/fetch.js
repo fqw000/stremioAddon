@@ -2,6 +2,33 @@
 
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 const logger = require('./logger');
+const https = require('https');
+const http = require('http');
+
+// 央视部分接口（尤其 vdn.apps.cntv.cn 播放 API）使用旧版 SSL 重协商，
+// Node 内置 fetch(undici) 会报 ERR_SSL_UNSAFE_LEGACY_RENEGOTIATION_DISABLED，
+// 而 Node 的 https 模块可以正常访问。fetch 失败时用它兜底。
+function httpsGetFallback(url, { timeout = 8000 } = {}) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try { parsed = new URL(url); } catch (e) { return reject(e); }
+    const mod = parsed.protocol === 'http:' ? http : https;
+    const req = mod.get(url, {
+      headers: { 'User-Agent': UA, 'Accept-Language': 'zh-CN,zh;q=0.9' }
+    }, res => {
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.resume();
+        return reject(new Error(`HTTP ${res.statusCode} for ${url}`));
+      }
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      res.on('error', reject);
+    });
+    req.setTimeout(timeout, () => req.destroy(new Error('https-fallback-timeout')));
+    req.on('error', reject);
+  });
+}
 
 // 简单的内存缓存：key -> { value, expireAt }
 const cache = new Map();
@@ -67,6 +94,22 @@ async function httpGetOnce(url, { timeout = 15000, ttl = 0 } = {}) {
     });
     return text;
   } catch (e) {
+    // SSL 重协商错误：undici/fetch 拒绝，用 https 模块兜底（央视接口常见）。
+    const sslIssue = /SSL|UNSAFE_LEGACY_RENEGOTIATION|socket hang up|fetch failed/i.test(e.message || '');
+    if (sslIssue && !/^HTTP \d+/.test(e.message)) {
+      try {
+        logger.warn('UPSTREAM', '← fetch 失败，启用 https 模块兜底', { upstreamUrl: url, error: e.message });
+        const text = await httpsGetFallback(url, { timeout });
+        if (ttl > 0) cacheSet('http:' + url, text, ttl);
+        logger.info('UPSTREAM', `← https 兜底成功 ${url}`, {
+          upstreamUrl: url, bytes: Buffer.byteLength(text), durationMs: Date.now() - started
+        });
+        return text;
+      } catch (fe) {
+        logger.error('UPSTREAM', `← https 兜底失败 ${url}: ${fe.message}`, { upstreamUrl: url, error: fe.message });
+        throw fe;
+      }
+    }
     if (!/^HTTP \d+/.test(e.message)) {
       logger.error('UPSTREAM', `← 请求异常 ${url}: ${e.message}`, {
         upstreamUrl: url, error: e.message, durationMs: Date.now() - started

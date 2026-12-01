@@ -766,7 +766,7 @@ async function buildQualityStreams(data) {
   let codes = [];
   for (const masterUrl of masters) {
     try {
-      const body = await httpGet(masterUrl, { timeout: 8000, ttl: STREAM_TTL, noRetry: true });
+      const body = await httpGet(masterUrl, { timeout: 3000, ttl: STREAM_TTL, noRetry: true });
       const qualities = parseMasterPlaylist(body, masterUrl);
       for (const q of qualities) {
         const m = q.url.match(/\/hls\/(\d+)\//);
@@ -778,21 +778,12 @@ async function buildQualityStreams(data) {
   // 兜底：常规四档
   if (!codes.length) codes = ['2000', '1200', '850', '450'];
 
-  // 关键区分：探测 host ≠ 输出 host。
-  // - 探测：addon 在 Vercel 海外节点运行，用 API 下发的域名（cdn20）探测更快；
-  // - 输出：URL 是给国内电视客户端用的，只有 lxdns.com 的 asp/hls 客户端可播
-  //   （cdn20 的 asp/hls 返回 403）。因此输出 URL 永远用 STABLE_HLS_HOST。
-  const dynamicHost = hlsHostFrom(data);
-  const hosts = [dynamicHost, STABLE_HLS_HOST].filter(Boolean);
-
-  // 逐个探测档位是否存在（并发，短超时不重试）。探测失败不砍掉档位——
-  // lxdns 档位路径结构确定，探测只为标注真实分辨率，失败时仍按默认档位输出。
-  const checks = await mapLimit(codes, 6, async code => {
-    const r = await tierAvailable(guid, code, hosts);
-    return { code, ...r };
-  });
-  const detected = checks.filter(c => c.ok).map(c => c.code);
-  const usable = detected.length ? detected : codes;
+  // 关键：不再逐个探测档位是否存在。
+  // 原因：addon 运行在 Vercel 海外节点，访问 lxdns 探测会挂起、cdn20 会 403，
+  // 探测既慢又不可靠；而 lxdns 的 /asp/hls/{code}/ 路径结构确定，
+  // TIER_RESOLUTION 已预置各档真实分辨率。直接按 master 读到的档位号生成
+  // lxdns URL 即可，客户端访问时自然可用。这消除了 stream 路径最主要的挂起源。
+  const usable = codes;
 
   // 输出 URL 恒用 lxdns（客户端唯一可播域名）。
   return usable
@@ -823,18 +814,18 @@ async function buildHdStreams(data) {
   for (const masterUrl of masters) {
     let qualities = [];
     try {
-      const body = await httpGet(masterUrl, { timeout: 8000, ttl: STREAM_TTL, noRetry: true });
+      const body = await httpGet(masterUrl, { timeout: 4000, ttl: STREAM_TTL, noRetry: true });
       qualities = parseMasterPlaylist(body, masterUrl);
     } catch (e) { continue; }
     if (!qualities.length) continue;
-    // 每个 master 的档位探测后收集（短超时不重试）
+    // 每个 master 的档位探测后收集（极短超时不重试，避免拖垮全局）
     const checks = await mapLimit(qualities, 6, async q => {
       const code = (q.url.match(/\/hls\/(\d+)\//) || [])[1] || '';
       if (!code || seen.has(code)) return null;
       seen.add(code);
       let ok = false;
       try {
-        const b = await httpGet(q.url, { timeout: 6000, ttl: STREAM_TTL, noRetry: true });
+        const b = await httpGet(q.url, { timeout: 3000, ttl: STREAM_TTL, noRetry: true });
         ok = /^#EXTM3U/.test(b) && /\.ts/.test(b);
       } catch (e) { ok = false; }
       if (!ok) return null;
@@ -909,7 +900,7 @@ async function getStreamsForEpisode(episodeUrl) {
   const apiUrl = VIDEO_API + guid;
   let data;
   try {
-    data = await httpGetJson(apiUrl, { timeout: 8000, noRetry: true });
+    data = await httpGetJson(apiUrl, { timeout: 5000 });
   } catch (e) {
     logger.error('STREAM', '步骤 2b 失败：播放 API 请求/解析异常', {
       apiUrl, episodeUrl, guid, error: e.message

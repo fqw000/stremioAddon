@@ -361,8 +361,11 @@ async function main() {
     skip('央视播放 API', '未从稳定源 URL 提取到 guid');
   } else {
     try {
-      const api = await getJson(`https://vdn.apps.cntv.cn/api/getHttpVideoInfo.do?pid=${guid}`, { timeout: 20000 });
-      check('播放 API 200', api.status === 200 && !!(api.body?.video || api.body?.manifest), `HTTP ${api.status} / guid=${guid}`);
+      // 央视 API 用旧版 SSL 重协商，undici/fetch 会报 UNSAFE_LEGACY_RENEGOTIATION，
+      // 复用 addon 自带 https 兜底的 fetch 层，避免健康检查误报。
+      const { httpGetJson } = require('./lib/fetch');
+      const api = await httpGetJson(`https://vdn.apps.cntv.cn/api/getHttpVideoInfo.do?pid=${guid}`, { timeout: 15000 });
+      check('播放 API 200', !!(api && (api.video || api.manifest)), `HTTP 200 / guid=${guid}（https 兜底）`);
     } catch (e) {
       check('播放 API 200', false, e.message);
     }
