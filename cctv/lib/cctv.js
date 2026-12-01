@@ -780,7 +780,8 @@ async function buildQualityStreams(data) {
 // 从 h5e/enc master 解析【真画质】档位（网页端在用，实测为真 720P/1080P）。
 // 注意：该加密码流在 VLC/ffmpeg 严格解码下花屏，但网页播放器可容错解码，
 // 电视端 Stremio 播放器实现不同，可能可以正常播放——因此并列返回供实测。
-// 标签明确标注"网页源·可能花屏"，且排在稳定路径之后，避免误选为默认。
+// 名称用中性标签"网页源·加密流"，实际后缀由 index.js 按 decryptProxy 开关决定；
+// 且排在稳定路径之后，避免误选为默认。
 async function buildHdStreams(data) {
   const manifest = data.manifest || {};
   const masters = [manifest.hls_h5e_url, manifest.hls_enc_url, manifest.hls_enc2_url].filter(Boolean);
@@ -811,7 +812,8 @@ async function buildHdStreams(data) {
       else label = '原画 [' + code + ']';
       return {
         url: q.url,
-        name: label + ' [' + code + '] 网页源·已解密',
+        // 中性标签：实际后缀由 index.js 按 decryptProxy 开关决定（已解密 / 加密原址）。
+        name: label + ' [' + code + '] 网页源·加密流',
         behaviorHints: { notWebReady: false },
         _needsDecrypt: true,
         _source: 'h5e',

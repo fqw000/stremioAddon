@@ -90,7 +90,8 @@ function normalize(raw) {
   //    改写为 addon 的 /h5e/ 代理地址；关闭则保留原始 asp/h5e/ URL，由电视端原生解密。
   const streamEnabled = cfg.streamEnabled !== false && cfg.stream !== false;
   const encryptedUrl = cfg.encryptedUrl !== false && cfg.encryptedUrlEnabled !== false;
-  const decryptProxy = cfg.decryptProxy !== false && cfg.decryptProxyEnabled !== false;
+  // 默认关闭：把解密交给电视端原生层，VPS 零视频字节；只有显式开启才走 addon 代理。
+  const decryptProxy = cfg.decryptProxy === true && cfg.decryptProxyEnabled !== false;
   return {
     version: 3,
     catalogs,
@@ -167,7 +168,7 @@ function isEncryptedUrlEnabled(cfg) {
 function isDecryptProxyEnabled(cfg) {
   const c = normalize(cfg);
   // 加密 URL 关闭时，代理开关无意义，一律视为关闭。
-  return c.encryptedUrl !== false && c.decryptProxy !== false;
+  return c.encryptedUrl !== false && c.decryptProxy === true;
 }
 
 function filterStreams(streams, cfg) {
@@ -199,7 +200,7 @@ function isH5eStream(stream) {
 function buildManifest(baseManifest, cfg) {
   const out = JSON.parse(JSON.stringify(baseManifest));
   const c = normalize(cfg);
-  out.version = '3.6.1';
+  out.version = '3.7.0';
   out.catalogs = (out.catalogs || []).filter(cat => c.catalogs[cat.id] !== false);
   // stream 总开关关闭时，manifest 不再声明 stream 资源，Stremio 不会向 addon 请求 stream
   if (!c.streamEnabled) {

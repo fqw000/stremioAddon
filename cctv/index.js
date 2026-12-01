@@ -360,7 +360,9 @@ builder.defineStreamHandler(async args => {
         });
         return {
           url: proxyUrl,
-          name: s.name.replace('网页源·可能花屏', '网页源·已解密'),
+          // 正则兼容上游历史名称（网页源·可能花屏 / 已解密 / 加密原址 / 加密流），
+          // 确保名称始终与当前开关一致，避免"显示已解密但实际未解密"的误导。
+          name: s.name.replace(/网页源·(?:加密流|可能花屏|已解密|加密原址)/, '网页源·已解密'),
           behaviorHints: { notWebReady: false }
         };
       }
@@ -369,7 +371,7 @@ builder.defineStreamHandler(async args => {
       });
       return {
         url: s.url,
-        name: s.name.replace('网页源·可能花屏', '网页源·加密原址'),
+        name: s.name.replace(/网页源·(?:加密流|可能花屏|已解密|加密原址)/, '网页源·加密原址'),
         behaviorHints: { notWebReady: false, h5eEncrypted: true }
       };
     });
@@ -521,6 +523,13 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 function sendConfigurePage(req, res) {
   res.sendFile(path.join(PUBLIC_DIR, 'configure.html'));
 }
+// 配置页静态资源：HTML/CSS/JS 分离后由 Express 显式提供。
+// Vercel 的 rewrites 会把这些路径转到 API，必须注册路由，否则 404。
+function sendConfigureAsset(file) {
+  return function (req, res) { res.sendFile(path.join(PUBLIC_DIR, file)); };
+}
+app.get('/configure.css', sendConfigureAsset('configure.css'));
+app.get('/configure.js', sendConfigureAsset('configure.js'));
 app.get('/', sendConfigurePage);
 app.get('/configure', sendConfigurePage);
 app.get('/configure.html', sendConfigurePage);

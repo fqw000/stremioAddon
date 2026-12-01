@@ -43,7 +43,9 @@ function allCfg(debug = false) {
   configLib.DEFAULT_CATALOG_IDS.forEach(id => { catalogs[id] = true; });
   const qualities = {};
   configLib.DEFAULT_QUALITY_IDS.forEach(id => { qualities[id] = true; });
-  return { version: 2, catalogs, qualities, debug };
+  // 显式开启代理：本函数用于「全功能配置」回归（含 H5e 代理链路），
+  // 不能依赖默认值——默认已改为关闭（交给客户端原生解密）。
+  return { version: 2, catalogs, qualities, decryptProxy: true, debug };
 }
 
 function cfgPath(cfg) {

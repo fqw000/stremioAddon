@@ -1,4 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "regions": ["hkg1"]
+  "buildCommand": "",
+  "regions": ["hkg1"],
+  "rewrites": [
+    { "source": "/configure", "destination": "/configure.html" },
+    { "source": "/configure/", "destination": "/configure.html" },
+    { "source": "/(.*)", "destination": "/api/index" }
+  ]
 }

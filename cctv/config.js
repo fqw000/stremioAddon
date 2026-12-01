@@ -85,7 +85,8 @@ function normalize(raw) {
   // stream 总开关：关闭后 addon 不再返回任何 stream，交给本地 provider 接管。
   // 解密代理开关：关闭后 h5e 源不改写为 /h5e/ 代理 URL，供本地 provider / 播放器处理。
   const streamEnabled = cfg.streamEnabled !== false && cfg.stream !== false;
-  const decryptProxy = cfg.decryptProxy !== false && cfg.decryptProxyEnabled !== false;
+  // 默认关闭：把解密交给电视端原生层，VPS 零视频字节；只有显式开启才走 addon 代理。
+  const decryptProxy = cfg.decryptProxy === true && cfg.decryptProxyEnabled !== false;
   return {
     version: 3,
     catalogs,
@@ -154,7 +155,7 @@ function isStreamEnabled(cfg) {
 }
 
 function isDecryptProxyEnabled(cfg) {
-  return normalize(cfg).decryptProxy !== false;
+  return normalize(cfg).decryptProxy === true;
 }
 
 function filterStreams(streams, cfg) {
