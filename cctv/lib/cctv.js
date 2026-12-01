@@ -806,6 +806,17 @@ async function buildQualityStreams(data) {
 // 电视端 Stremio 播放器实现不同，可能可以正常播放——因此并列返回供实测。
 // 名称用中性标签"网页源·加密流"，实际后缀由 index.js 按 decryptProxy 开关决定；
 // 且排在稳定路径之后，避免误选为默认。
+// 从 master URL 推导档位 URL。央视 h5e/enc 路径结构固定：
+//   .../asp/h5e/hls/main/0303000a/3/default/<guid>/main.m3u8?maxbr=...&contentid=...
+// 档位 URL 把 /main/ 换成 /<code>/，文件名 main.m3u8 换成 <code>.m3u8，保留查询串。
+function tierUrlFromMaster(masterUrl, code) {
+  try {
+    const u = new URL(masterUrl);
+    u.pathname = u.pathname.replace(/\/main\/[^/]*$/, `/${code}/${code}.m3u8`);
+    return u.toString();
+  } catch (e) { return null; }
+}
+
 async function buildHdStreams(data) {
   const manifest = data.manifest || {};
   const masters = [manifest.hls_h5e_url, manifest.hls_enc_url, manifest.hls_enc2_url].filter(Boolean);
@@ -813,12 +824,50 @@ async function buildHdStreams(data) {
   const out = [];
   for (const masterUrl of masters) {
     let qualities = [];
+    let masterOk = false;
     try {
       const body = await httpGet(masterUrl, { timeout: 4000, ttl: STREAM_TTL, noRetry: true });
       qualities = parseMasterPlaylist(body, masterUrl);
-    } catch (e) { continue; }
-    if (!qualities.length) continue;
-    // 每个 master 的档位探测后收集（极短超时不重试，避免拖垮全局）
+      masterOk = /^#EXTM3U/.test(body) && qualities.length > 0;
+    } catch (e) { masterOk = false; }
+
+    // 关键：Vercel 海外节点访问央视 h5e CDN 极不稳定（403/超时），但客户端
+    // （国内电视）访问正常。master 探测失败时不能丢弃整个 h5e 源，而是用
+    // API 下发的 master URL 推导固定档位 URL，交给客户端自己请求。
+    // 央视 h5e 档位号固定为 2000/1200/850/450（1080P 为 4000）。
+    if (!masterOk) {
+      const fallbackCodes = ['2000', '1200', '850', '450'];
+      const FALLBACK_RES = {
+        '2000': { width: 1280, height: 720, bandwidth: 2048000 },
+        '1200': { width: 1280, height: 720, bandwidth: 1228800 },
+        '850':  { width: 640,  height: 360, bandwidth: 870400 },
+        '450':  { width: 480,  height: 270, bandwidth: 460800 }
+      };
+      for (const code of fallbackCodes) {
+        if (seen.has(code)) continue;
+        const url = tierUrlFromMaster(masterUrl, code);
+        if (!url) continue;
+        seen.add(code);
+        const res = FALLBACK_RES[code];
+        out.push({
+          url,
+          name: `原画 ${res.height >= 720 ? res.height + 'P' : res.width + 'x' + res.height} [${code}] 网页源·加密流`,
+          behaviorHints: { notWebReady: false },
+          _needsDecrypt: true,
+          _source: 'h5e',
+          _code: code,
+          _width: res.width,
+          _height: res.height,
+          width: res.width, height: res.height, bandwidth: res.bandwidth
+        });
+      }
+      logger.warn('STREAM', 'h5e master 探测失败，已用 master URL 推导固定档位（交客户端请求）', {
+        masterUrl, fallbackCodes, reason: 'Vercel 海外节点访问央视 h5e CDN 返回 403/超时，客户端国内可正常访问'
+      });
+      break;
+    }
+
+    // master 可读：用真实档位，探测仅作存在性校验（失败仍保留，交客户端判断）
     const checks = await mapLimit(qualities, 6, async q => {
       const code = (q.url.match(/\/hls\/(\d+)\//) || [])[1] || '';
       if (!code || seen.has(code)) return null;
@@ -828,7 +877,7 @@ async function buildHdStreams(data) {
         const b = await httpGet(q.url, { timeout: 3000, ttl: STREAM_TTL, noRetry: true });
         ok = /^#EXTM3U/.test(b) && /\.ts/.test(b);
       } catch (e) { ok = false; }
-      if (!ok) return null;
+      // 探测失败不丢弃：master 已确认档位存在，可能是海外节点临时 403
       let label;
       if (q.height >= 1080) label = '原画 1080P';
       else if (q.height >= 720) label = '原画 720P';
@@ -836,7 +885,6 @@ async function buildHdStreams(data) {
       else label = '原画 [' + code + ']';
       return {
         url: q.url,
-        // 中性标签：实际后缀由 index.js 按 decryptProxy 开关决定（已解密 / 加密原址）。
         name: label + ' [' + code + '] 网页源·加密流',
         behaviorHints: { notWebReady: false },
         _needsDecrypt: true,
