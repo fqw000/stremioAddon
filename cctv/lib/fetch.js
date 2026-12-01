@@ -73,10 +73,19 @@ async function httpGetOnce(url, { timeout = 15000, ttl = 0 } = {}) {
   }
 
   const started = Date.now();
-  // 央视域名（尤其 vdn.apps.cntv.cn 播放 API）用旧版 SSL 重协商，
-  // undici/fetch 必失败并白等一次超时。直接对 *.cntv.cn 用 https 模块，
-  // 省掉这一步等待，是 Vercel 海外节点 stream 超时的根治手段。
-  if (/\.cntv\.cn(?:[/:?]|$)/.test(url)) {
+  // 央视系域名（播放 API、h5e 加密源、稳定源）普遍使用旧版 SSL 重协商，
+  // undici/fetch 会报 ERR_SSL_UNSAFE_LEGACY_RENEGOTIATION_DISABLED 并白等一次超时。
+  // 直接用 https 模块 + SSL_OP_LEGACY_SERVER_CONNECT，是 Vercel 海外节点
+  // stream 超时与 h5e 加密源丢失的根治手段。
+  //
+  // 覆盖范围（实测均需 legacy SSL，且 https+SSL_OP 返回 200）：
+  //   vdn.apps.cntv.cn / dh5ws01.v.cntv.cn / dhls.cntv.lxdns.com
+  //   dh5.cntv.cdn20.com / dh5wx.cntv.kfcbest.com / hls.cntv.lxdns.com
+  // 用 host 判断而非整串匹配，避免查询参数里的域名误判。
+  let host = '';
+  try { host = new URL(url).hostname; } catch (e) { /* 非标准 URL，走 fetch */ }
+  const isCctvHost = /(^|\.)(cntv\.cn|cntv\.com|cctv\.com|(?:cntv\.)?(?:cdn20|kfcbest|lxdns|qcloudcdn)\.com)$/.test(host);
+  if (isCctvHost) {
     try {
       const text = await httpsGetFallback(url, { timeout });
       if (ttl > 0) cacheSet('http:' + url, text, ttl);
