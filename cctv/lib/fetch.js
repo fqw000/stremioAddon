@@ -4,6 +4,11 @@ const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (
 const logger = require('./logger');
 const https = require('https');
 const http = require('http');
+const crypto = require('crypto');
+
+// 央视 vdn.apps.cntv.cn 使用旧版 SSL 重协商，Node 17+（OpenSSL 3）默认拒绝，
+// 必须显式开启 SSL_OP_LEGACY_SERVER_CONNECT 才能稳定连接。
+const LEGACY_SSL_OPTS = crypto.constants.SSL_OP_LEGACY_SERVER_CONNECT || 0;
 
 // 央视部分接口（尤其 vdn.apps.cntv.cn 播放 API）使用旧版 SSL 重协商，
 // Node 内置 fetch(undici) 会报 ERR_SSL_UNSAFE_LEGACY_RENEGOTIATION_DISABLED，
@@ -14,6 +19,7 @@ function httpsGetFallback(url, { timeout = 8000 } = {}) {
     try { parsed = new URL(url); } catch (e) { return reject(e); }
     const mod = parsed.protocol === 'http:' ? http : https;
     const req = mod.get(url, {
+      secureOptions: LEGACY_SSL_OPTS,
       headers: { 'User-Agent': UA, 'Accept-Language': 'zh-CN,zh;q=0.9' }
     }, res => {
       if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -67,6 +73,22 @@ async function httpGetOnce(url, { timeout = 15000, ttl = 0 } = {}) {
   }
 
   const started = Date.now();
+  // 央视域名（尤其 vdn.apps.cntv.cn 播放 API）用旧版 SSL 重协商，
+  // undici/fetch 必失败并白等一次超时。直接对 *.cntv.cn 用 https 模块，
+  // 省掉这一步等待，是 Vercel 海外节点 stream 超时的根治手段。
+  if (/\.cntv\.cn(?:[/:?]|$)/.test(url)) {
+    try {
+      const text = await httpsGetFallback(url, { timeout });
+      if (ttl > 0) cacheSet('http:' + url, text, ttl);
+      logger.info('UPSTREAM', `← https 直连 ${url}`, {
+        upstreamUrl: url, bytes: Buffer.byteLength(text), durationMs: Date.now() - started
+      });
+      return text;
+    } catch (e) {
+      // https 直连失败再尝试 fetch（少数 CDN 节点 fetch 反而可用）
+      logger.warn('UPSTREAM', '← https 直连失败，回退 fetch', { upstreamUrl: url, error: e.message });
+    }
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   let res;
