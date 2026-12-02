@@ -5,7 +5,9 @@
  *   /manifest.json                              默认 manifest（无配置）
  *   /<config>/manifest.json                     带配置 manifest
  *   /<config>/catalog/<type>/<catalogId>.json   目录
- *   /<config>/catalog/<type>/dyls_search/search/<query>.json  搜索
+ *   /<config>/catalog/<type>/<catalogId>/<extraArgs>.json  目录/搜索（extraArgs 为路径段）
+ *     extraArgs 遵循 Stremio 协议：skip=30 / search=命 / search=命&skip=0
+ *     ★ 不是 query string，也不是 search/命 两段式（见 addon-sdk protocol.md）
  *   /<config>/meta/<type>/<id>.json             分集元数据
  *   /<config>/stream/<type>/<id>.json           流
  *   /configure                                  配置页
@@ -39,17 +41,40 @@ function json(res, obj, status = 200, extraHeaders = {}, smaxage = 300) {
   res.end(JSON.stringify(obj));
 }
 
-/** 从 URL 解析出 {config, parts[]} */
+/**
+ * 从 URL 解析出 {config, parts[], rawParts[]}。
+ * ★ parts 为解码后的段（路由匹配用）；rawParts 保留原始百分号编码，
+ *   专供 extraArgs 用 URLSearchParams 解析——避免搜索词里的 & / % 被提前解码破坏。
+ */
 function parsePath(pathname) {
-  const parts = pathname.split('/').filter(Boolean).map(decodeURIComponent);
-  if (!parts.length) return { config: DEFAULT_CONFIG, parts: [] };
+  const rawParts = pathname.split('/').filter(Boolean);
+  const parts = rawParts.map(decodeURIComponent);
+  if (!parts.length) return { config: DEFAULT_CONFIG, parts: [], rawParts: [] };
   const first = parts[0];
-  let config = DEFAULT_CONFIG, rest = parts;
+  let config = DEFAULT_CONFIG, rest = parts, rawRest = rawParts;
   if (/^[A-Za-z0-9_-]+$/.test(first) && first.length > 8) {
     config = decodeConfig(first);
     rest = parts.slice(1);
+    rawRest = rawParts.slice(1);
   }
-  return { config, parts: rest };
+  return { config, parts: rest, rawParts: rawRest };
+}
+
+/**
+ * 解析 catalog 的 extraArgs（Stremio 协议：路径段中的 "search=命&skip=30"）。
+ * 注意 parts[3] 可能带 .json 后缀（末段），要先去掉。
+ */
+function parseExtra(seg) {
+  const out = { skip: null, query: null, isSearch: false };
+  if (!seg || typeof seg !== 'string') return out;
+  // 保留原始编码交给 URLSearchParams 解码，避免搜索词含 & 时被误拆为多个参数
+  const cleaned = seg.replace(/\.json$/, '');
+  const params = new URLSearchParams(cleaned);
+  for (const [k, v] of params.entries()) {
+    if (k === 'skip') out.skip = v;
+    else if (k === 'search') { out.query = v; out.isSearch = true; }
+  }
+  return out;
 }
 
 async function handle(req, res) {
@@ -75,7 +100,7 @@ async function handle(req, res) {
     return;
   }
 
-  const { config, parts } = parsePath(pathname);
+  const { config, parts, rawParts } = parsePath(pathname);
   // ★ 注入用户配置的 TMDB key（ttid 多语言别名匹配用），不硬编码第三方 key
   if (config.tk) globalThis.__TMDB_API_KEY = config.tk;
   const log = createLogger(logEnabled(config));
@@ -89,21 +114,19 @@ async function handle(req, res) {
     return json(res, buildManifest(config, host));
   }
 
-  // catalog/<type>/<id>.json  或  catalog/<type>/dyls_search/search/<query>.json
+  // catalog/<type>/<id>.json  或  catalog/<type>/dyls_search/search=<query>.json
   if (parts[0] === 'catalog' && parts.length >= 3) {
     const type = parts[1];
     const catalogId = parts[2].replace(/\.json$/, '');
-    const isSearch = parts[3] === 'search' && parts.length >= 5;
-    let query = null;
+    // ★ extraArgs 是路径段（rawParts[3] 保留原始编码），形如 "search=命&skip=30"，不是 query string
+    const { skip, query, isSearch } = parseExtra(rawParts[3]);
     if (isSearch) {
-      query = parts.slice(4).join('/').replace(/\.json$/, '');
       log.info('CATALOG', reqId, '搜索', { type, catalogId, query });
     } else {
-      log.info('CATALOG', reqId, '目录', { type, catalogId });
+      log.info('CATALOG', reqId, '目录', { type, catalogId, skip });
     }
     // 普通目录需校验是否启用；搜索目录始终可用
     if (!isSearch && !(config.catalogs || []).includes(catalogId)) return json(res, { metas: [] });
-    const skip = url.searchParams.get('skip');
     try {
       const metas = await buildCatalog(catalogId, { query, skip, log, reqId });
       log.info('CATALOG', reqId, '返回 metas', { count: metas.length });
