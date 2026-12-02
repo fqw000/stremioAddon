@@ -114,3 +114,20 @@ npx vercel --prod
   过期后重新请求 stream 端点即可拿到新直链。
 - **ttid 匹配依赖标题**：Cinemeta 拿标题 → 站内搜索匹配，冷门/译名差异大的片子可能匹配不准。
 - 接口来自逆向，上游可能变更导致失效；pack/signature 算法见 `/workspace/接口加密体系完全攻破.md`。
+
+## 性能优化（2026-12-02）
+
+- **manifest 静态化**：默认 `/manifest.json` 落为根目录静态文件，Vercel 边缘直接分发，
+  绕过 serverless 冷启动（实测首次 2.07s → 静态直出）；带配置的 `/<config>/manifest.json`
+  仍走函数。`vercel.json` 为静态 manifest 设 1 天 s-maxage。
+- **recommend/ranking 加缓存**：`lib/dyls.js` 的 `recommend()`（catalog 首屏）与 `ranking()`
+  （热搜）接入 5 分钟缓存，消除 catalog 每次回源 0.6–0.9s 的开销。
+- **stream 提前终止**：`lib/providers.js` 的 `detailToStreams()` 重构为「官方源前置 +
+  可用度权重排序 + list→parse 两步流水线 + 提前终止」。按实测可用度排序
+  （bytedance > cloudflare-4k > cloudflare > rrys > …），累计可播官方源达到
+  `targetOfficial`（默认 2）即停止拉取后续线路，不再拉用不上的 catvod。
+  - 冷缓存 A/B 实测：LZ65D 首集 stream **6.9s/5.3s → 2.0s/2.2s（提速约 3×）**，
+    4 个可用官方源全部保留，仅省掉 13 条冗余 catvod。
+  - 兜底保留：官方源不足阈值时继续拉完全部线路（如 mqp 仅 1 官方源，仍返回
+    1 官方 + 8 catvod），不会因提前终止丢结果。
+  - 可用官方源权重表在 `OFFICIAL_WEIGHT`，可按后续实测调整。

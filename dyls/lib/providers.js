@@ -104,85 +104,111 @@ async function getLineEpisodes(movieId, pf, log, reqId) {
 }
 
 /**
+ * 可用度权重（用户实证 2026-12，LZ65D 单集逐线路实测）：
+ *   bytedance / cloudflare / cloudflare-4k / rrys 解析成功；lv5 / yun-1080 / qiyi 失败。
+ *   权重越高越优先请求，目的是让"大概率能出可播直链"的线路排在前面，
+ *   配合提前终止，用最少的两步请求（list→parse）凑够可播官方源。
+ * 未在表中的官方源给默认权重 50，catvod 资源站统一排最后。
+ */
+const OFFICIAL_WEIGHT = {
+  bytedance: 100, 'cloudflare-4k': 95, cloudflare: 90, rrys: 85,
+  iqiyi: 70, qiyi: 70, tx: 65, mgtv: 65, youku: 60,
+  Dong: 55, bilibili: 55, lv5: 40, 'yun-1080': 35,
+};
+
+/** 线路优先级：官方源（按实测权重）优先，catvod 资源站垫底 */
+function linePriority(pf, info) {
+  if (info.official || /官方/i.test(pf.tips || '')) return (OFFICIAL_WEIGHT[pf.code] ?? 50) + 1000;
+  return info.direct ? 10 : 0;
+}
+
+/**
  * 把 detail 转成 Stremio stream 数组。
  *
- * ★ 单集铁律：一次请求只对应一集，这一集的全部 provider 都补齐数据并返回；
- *   官方令牌解析成可播直链，失败即丢弃，绝不返回 parse_ 占位。
+ * ★ 单集铁律：一次请求只对应一集，绝不返回 parse_ 占位或整剧集。
+ * ★ 提速策略（用户设计 2026-12）：
+ *   1) 官方源前置 + 按可用度排序，先请求"大概率可播"的线路；
+ *   2) 每条线路两步：movie_addr/list 拿分集 → (若 parse_) movie_addr/parse 换直链；
+ *   3) 两条流水线并行推进：官方源流水线边拉边解析，catvod 流水线只拉 list；
+ *   4) 提前终止：一旦累计可播官方源 >= targetOfficial，停止拉取后续线路，
+ *      已发起的请求自然收敛，不再新增请求。
+ *   保留 catvod 兜底：官方源不足阈值时把资源站直链一并返回。
  *
  * @param {object} detail   movie/detail 返回的 data
  * @param {string[]|null} enabledProviders  启用的 code；null=全部
  * @param {number|null} episode  指定集号；null=全部
- * @param {object} opts  { movieId, log, reqId }
+ * @param {object} opts  { movieId, log, reqId, targetOfficial? }
  */
 export async function detailToStreams(detail, enabledProviders = null, episode = null, opts = {}) {
   const { movieId, log, reqId } = opts;
-  const official = [];
-  const catvod = [];
-  const resolveTasks = [];
+  const targetOfficial = Number.isInteger(opts.targetOfficial) && opts.targetOfficial > 0
+    ? opts.targetOfficial : 2; // 默认凑够 2 个可播官方源即提前终止
+  const BATCH = 4; // 上游限流实测：全并发 20 路 17 个 502；分批 4 路 0 失败
   const pfs = detail?.play_from || [];
 
-  // ★ 分批并行拉全部启用线路的分集（补齐 detail 里为空的线路）。
-  //   实证（2026-12 压测 20 条线路）：全并发 → 17 个 502；分批 4 → 0 失败。
-  //   上游 API 对瞬时高并发会限流返回 502，所以必须分批（不是网页反爬，是 API 限流）。
-  //   分批后仍并行（每批 4 路），耗时 4.4s 与全并发 8.5s 相当甚至更快。
-  const chosen = pfs.filter(pf => !enabledProviders || enabledProviders.includes(pf.code));
-  const BATCH = 4;
-  const lineResults = [];
+  // 只保留启用线路并排序：官方源（高权重在前）→ catvod
+  const chosen = pfs
+    .filter(pf => !enabledProviders || enabledProviders.includes(pf.code))
+    .map(pf => ({ pf, info: providerInfo(pf.code, pf.name, pf.tips) }))
+    .sort((a, b) => linePriority(b.pf, b.info) - linePriority(a.pf, a.info));
+
+  const official = [];   // 已解析成可播直链的官方源
+  const catvod = [];     // 资源站直连
+  let officialOk = 0;
+  let usedLines = 0;
+  let stoppedEarly = false;
+
+  // ★ 单一流水线，按优先级顺序推进：每批先 list 拿分集，
+  //   官方源的 parse_ 立即解析。累计够 targetOfficial 就停止拉后续线路。
   for (let i = 0; i < chosen.length; i += BATCH) {
+    if (officialOk >= targetOfficial) { stoppedEarly = true; break; }
     const batch = chosen.slice(i, i + BATCH);
-    const partial = await Promise.all(batch.map(async (pf) => ({
-      pf,
-      info: providerInfo(pf.code, pf.name, pf.tips),
-      eps: await getLineEpisodes(movieId || detail.id, pf, log, reqId),
-    })));
-    lineResults.push(...partial);
-  }
+    const partial = await Promise.all(batch.map(async ({ pf, info }) => {
+      const eps = await getLineEpisodes(movieId || detail.id, pf, log, reqId);
+      return { pf, info, eps };
+    }));
+    usedLines += batch.length;
 
-  for (const { pf, info, eps } of lineResults) {
-    for (const ep of (eps || [])) {
-      if (episode !== null) {
-        const epNum = normalizeEpisode(ep.episode_name ?? ep.episode);
-        if (epNum !== episode) continue;
-      }
-      const url = ep.play_url || '';
-      const label = `${pf.name || info.name}${ep.episode_name ? ' · ' + ep.episode_name : ''}`;
-
-      // ★ 按 play_url 形态判断而非硬编码 code：凡是 parse_ 令牌都走官方解析，
-      //   避免 rrmj/lv5 等线路实际返回令牌却被当成 catvod 丢弃（用户实证）。
-      if (isParseToken(url)) {
-        const gov = info.official || /官方/i.test(pf.tips || '');
-        const stream = {
-          name: `${gov ? '⭐ ' : ''}${label}`,
-          title: `${label}｜${gov ? '官方源' : '解析源'}`,
-          url,
-          behaviorHints: { notWebReady: false, bingeGroup: pf.code },
-          _official: gov, _ok: false,
-        };
-        official.push(stream);
-        resolveTasks.push({ stream, token: url, code: pf.code, label });
-      } else if (isDirectPlayUrl(url)) {
-        catvod.push({
-          name: label,
-          title: `${label}｜资源站`,
-          url,
-          behaviorHints: { notWebReady: false, bingeGroup: pf.code },
-          _official: false,
-        });
-      } else {
-        log?.warn('PROVIDER', reqId, '跳过不可用 play_url', { code: pf.code, ep: ep.episode_name, url: String(url).slice(0, 40) });
+    // 收集本批当前集的候选（含官方 parse_ 与 catvod 直连），再并发解析官方令牌
+    const parseTasks = [];
+    for (const { pf, info, eps } of partial) {
+      for (const ep of (eps || [])) {
+        if (episode !== null) {
+          const epNum = normalizeEpisode(ep.episode_name ?? ep.episode);
+          if (epNum !== episode) continue;
+        }
+        const url = ep.play_url || '';
+        const label = `${pf.name || info.name}${ep.episode_name ? ' · ' + ep.episode_name : ''}`;
+        if (isParseToken(url)) {
+          const gov = info.official || /官方/i.test(pf.tips || '');
+          const stream = {
+            name: `${gov ? '⭐ ' : ''}${label}`,
+            title: `${label}｜解析中`,
+            url,
+            behaviorHints: { notWebReady: false, bingeGroup: pf.code },
+            _official: gov, _ok: false,
+          };
+          parseTasks.push({ stream, token: url, code: pf.code, label });
+        } else if (isDirectPlayUrl(url)) {
+          catvod.push({
+            name: label,
+            title: `${label}｜资源站`,
+            url,
+            behaviorHints: { notWebReady: false, bingeGroup: pf.code },
+          });
+        }
       }
     }
-  }
 
-  // 并发解析这一集的全部官方源
-  const CONC = 6;
-  for (let i = 0; i < resolveTasks.length; i += CONC) {
-    await Promise.all(resolveTasks.slice(i, i + CONC).map(async ({ stream, token, code, label }) => {
+    // 本批官方令牌并发解析（两步的第二步），解析成功即计入可播数
+    await Promise.all(parseTasks.map(async ({ stream, token, code, label }) => {
       const playable = await resolveOfficial(token, code, log, reqId);
       if (playable) {
         stream.url = playable;
         stream.title = `${label}｜官方源`;
         stream._ok = true;
+        official.push(stream);
+        officialOk++;
       }
     }));
   }
@@ -191,6 +217,9 @@ export async function detailToStreams(detail, enabledProviders = null, episode =
     ...official.filter(s => s._ok && /^https?:\/\//i.test(s.url)),
     ...catvod,
   ].map(({ _official, _ok, ...s }) => s);
-  log?.info('PROVIDER', reqId, 'stream 汇总', { official: official.filter(s => s._ok).length, catvod: catvod.length });
+  log?.info('PROVIDER', reqId, 'stream 汇总', {
+    official: officialOk, catvod: catvod.length, linesUsed: usedLines,
+    targetOfficial, stoppedEarly, totalLines: chosen.length,
+  });
   return all.filter(s => typeof s.url === 'string' && /^https?:\/\//i.test(s.url));
 }

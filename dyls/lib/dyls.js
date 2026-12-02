@@ -72,10 +72,18 @@ export async function call(path, params = {}, retry = 4, timeoutMs = 12000) {
 
 // ---------- 业务接口 ----------
 
-/** 首页推荐：返回板块数组 */
+/**
+ * 首页推荐：返回板块数组。
+ * ★ 加缓存（用户实证 2026-12）：catalog 首屏走这里，原先每次都回源上游，
+ *   实测回源 0.6–0.9s。内容更新频率低，缓存 5 分钟即可。
+ */
 export async function recommend() {
+  const hit = await getCache('recommend', 'index');
+  if (hit) return hit;
   const j = await call('movie/index_recommend');
-  return j?.data || [];
+  const data = j?.data || [];
+  if (data.length) setCache('recommend', 'index', data, 300); // 5 分钟
+  return data;
 }
 
 /** 搜索：返回影片列表 */
@@ -143,10 +151,14 @@ export async function screenList(className, page = 1, pageSize = 30, retry = 3, 
   return { list: [], total: 0, page, pageSize };
 }
 
-/** 热搜榜 */
+/** 热搜榜（加 5 分钟缓存，避免每次回源） */
 export async function ranking() {
+  const hit = await getCache('ranking', 'hot');
+  if (hit) return hit;
   const j = await call('movie/search_ranking');
-  return j?.data || {};
+  const data = j?.data || {};
+  if (data && Object.keys(data).length) setCache('ranking', 'hot', data, 300);
+  return data;
 }
 
 /**
