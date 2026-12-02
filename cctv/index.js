@@ -306,7 +306,7 @@ builder.defineStreamHandler(async args => {
     let streams;
     try {
       streams = await Promise.race([
-        getStreamsForEpisode(episodeUrl),
+        getStreamsForEpisode(episodeUrl, { fastReturn: cfg.fastReturn }),
         new Promise((_, reject) => setTimeout(() => reject(new Error('STREAM_TIMEOUT_9S')), 9000))
       ]);
     } catch (e) {

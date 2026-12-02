@@ -92,6 +92,10 @@ function normalize(raw) {
   const encryptedUrl = cfg.encryptedUrl !== false && cfg.encryptedUrlEnabled !== false;
   // 默认关闭：把解密交给电视端原生层，VPS 零视频字节；只有显式开启才走 addon 代理。
   const decryptProxy = cfg.decryptProxy === true && cfg.decryptProxyEnabled !== false;
+  // 快速回源：默认开启。开启时跳过 master 拉取、按真实画质从高到低分批并发探测，
+  // 拿到 2 个可用源即返回；未达 2 个则回退完整链路，不丢弃任何候选。
+  // 关闭时直接走完整链路，对所有候选做全量请求（恢复到短路优化之前的行为）。
+  const fastReturn = cfg.fastReturn !== false && cfg.fastReturnEnabled !== false;
   return {
     version: 3,
     catalogs,
@@ -99,6 +103,7 @@ function normalize(raw) {
     streamEnabled,
     encryptedUrl,
     decryptProxy,
+    fastReturn,
     debug: cfg.debug === true
   };
 }
@@ -227,6 +232,7 @@ function summary(cfg) {
     streamEnabled: c.streamEnabled,
     encryptedUrl: c.encryptedUrl,
     decryptProxy: c.decryptProxy,
+    fastReturn: c.fastReturn,
     debug: c.debug
   };
 }

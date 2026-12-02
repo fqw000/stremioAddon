@@ -84,6 +84,8 @@ render('catalogBox', CATALOGS, pre.catalogs);
 render('qualityBox', QUALITIES, pre.qualities);
 $('debug').checked = pre.debug === true;
 $('streamEnabled').checked = pre.streamEnabled !== false;
+// 快速回源默认开启：仅当配置显式为 false 时才取消勾选。
+$('fastReturn').checked = pre.fastReturn !== false;
 $('encryptedUrl').checked = pre.encryptedUrl !== false;
 // 默认不解密：只有配置显式为 true 时才勾选，交给客户端原生解密层处理。
 $('decryptProxy').checked = pre.decryptProxy === true;
@@ -110,6 +112,7 @@ $('form').addEventListener('submit', function (e) {
     catalogs: values('catalogBox'),
     qualities: values('qualityBox'),
     streamEnabled: $('streamEnabled').checked,
+    fastReturn: $('fastReturn').checked,
     encryptedUrl: $('encryptedUrl').checked,
     decryptProxy: $('decryptProxy').checked,
     debug: $('debug').checked
@@ -190,6 +193,7 @@ $('copy').onclick = function () {
       catalogs: values('catalogBox'),
       qualities: values('qualityBox'),
       streamEnabled: $('streamEnabled').checked,
+      fastReturn: $('fastReturn').checked,
       encryptedUrl: $('encryptedUrl').checked,
       decryptProxy: $('decryptProxy').checked,
       debug: $('debug').checked

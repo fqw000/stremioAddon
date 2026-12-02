@@ -50,6 +50,17 @@
           </span>
         </label>
         <label class="opt">
+          <input type="checkbox" id="fastReturn">
+          <span>
+            <strong>快速回源（默认开启）</strong>
+            <span class="hint">
+              开启时跳过 master 拉取，按真实画质从高到低分批并发请求，拿到 2 个可用源即返回；
+              不足 2 个则自动回退完整链路，不会丢源。排序只看画质，与加密与否无关：
+              不加密源若画质更高，同样优先请求。关闭时对所有候选做全量请求（恢复旧行为）。
+            </span>
+          </span>
+        </label>
+        <label class="opt">
           <input type="checkbox" id="encryptedUrl">
           <span>
             <strong>提供加密 URL 流（默认开启）</strong>

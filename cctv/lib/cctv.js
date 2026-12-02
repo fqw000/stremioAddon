@@ -751,32 +751,39 @@ async function tierAvailable(guid, code, hosts) {
 
 // 从 master 中提取 guid（路径末段）和可用档位；master 可能来自 enc 或 hls_url，
 // 只用它读取「有哪些档位」，实际 URL 一律用稳定路径重建。
-async function buildQualityStreams(data) {
+async function buildQualityStreams(data, { fast = false } = {}) {
   const guidMatch = (data.hls_url || (data.manifest && data.manifest.hls_enc_url) || '')
     .match(/\/([0-9a-f]{32})\//);
   const guid = guidMatch && guidMatch[1];
   if (!guid) return [];
 
-  // 优先从 enc master 读档位（它列得最全，含 4000/1080P），其次 hls_url master
-  const masters = [
-    data.manifest && data.manifest.hls_enc_url,
-    data.hls_url
-  ].filter(Boolean);
-
   let codes = [];
-  for (const masterUrl of masters) {
-    try {
-      const body = await httpGet(masterUrl, { timeout: 3000, ttl: STREAM_TTL, noRetry: true });
-      const qualities = parseMasterPlaylist(body, masterUrl);
-      for (const q of qualities) {
-        const m = q.url.match(/\/hls\/(\d+)\//);
-        if (m && !codes.includes(m[1])) codes.push(m[1]);
-      }
-      if (codes.length) break;
-    } catch (e) { /* 尝试下一个 master */ }
+  if (fast) {
+    // 快速回源：跳过 master m3u8 拉取这一串行网络往返，直接用央视固定档位
+    // 生成 lxdns URL。代价是可能漏掉 master 中偶发的 4000 档；拿到 2 个高质量
+    // 可用源即返回，未达阈值会由调用方回退到完整链路（重新拉 master）。
+    codes = ['2000', '1200', '850', '450'];
+    logger.info('STREAM', '快速回源：稳定源跳过 master 拉取，使用固定档位', { codes });
+  } else {
+    // 优先从 enc master 读档位（它列得最全，含 4000/1080P），其次 hls_url master
+    const masters = [
+      data.manifest && data.manifest.hls_enc_url,
+      data.hls_url
+    ].filter(Boolean);
+    for (const masterUrl of masters) {
+      try {
+        const body = await httpGet(masterUrl, { timeout: 3000, ttl: STREAM_TTL, noRetry: true });
+        const qualities = parseMasterPlaylist(body, masterUrl);
+        for (const q of qualities) {
+          const m = q.url.match(/\/hls\/(\d+)\//);
+          if (m && !codes.includes(m[1])) codes.push(m[1]);
+        }
+        if (codes.length) break;
+      } catch (e) { /* 尝试下一个 master */ }
+    }
+    // 兜底：常规四档
+    if (!codes.length) codes = ['2000', '1200', '850', '450'];
   }
-  // 兜底：常规四档
-  if (!codes.length) codes = ['2000', '1200', '850', '450'];
 
   // 关键：不再逐个探测档位是否存在。
   // 原因：addon 运行在 Vercel 海外节点，访问 lxdns 探测会挂起、cdn20 会 403，
@@ -817,12 +824,54 @@ function tierUrlFromMaster(masterUrl, code) {
   } catch (e) { return null; }
 }
 
-async function buildHdStreams(data) {
+// 从 API 下发的 master URL 推导固定档位候选，完全不需要网络请求。
+// 央视 h5e 档位号固定为 2000/1200/850/450；画质按实测标注。
+function buildFallbackHdCandidates(masterUrl, seen, out) {
+  const fallbackCodes = ['2000', '1200', '850', '450'];
+  const FALLBACK_RES = {
+    '2000': { width: 1280, height: 720, bandwidth: 2048000 },
+    '1200': { width: 1280, height: 720, bandwidth: 1228800 },
+    '850':  { width: 640,  height: 360, bandwidth: 870400 },
+    '450':  { width: 480,  height: 270, bandwidth: 460800 }
+  };
+  for (const code of fallbackCodes) {
+    if (seen.has(code)) continue;
+    const url = tierUrlFromMaster(masterUrl, code);
+    if (!url) continue;
+    seen.add(code);
+    const res = FALLBACK_RES[code];
+    out.push({
+      url,
+      name: `原画 ${res.height >= 720 ? res.height + 'P' : res.width + 'x' + res.height} [${code}] 网页源·加密流`,
+      behaviorHints: { notWebReady: false },
+      _needsDecrypt: true,
+      _source: 'h5e',
+      _code: code,
+      _width: res.width,
+      _height: res.height,
+      width: res.width, height: res.height, bandwidth: res.bandwidth
+    });
+  }
+  return fallbackCodes;
+}
+
+// probe=false：只生成候选，不做逐档探测。探测统一交给 getStreamsForEpisode
+// 的「按质量短路探测」流程，避免重复请求与无效请求（原探测结果并未用于筛选）。
+// fast=true：连 master m3u8 都不拉，直接用 API 下发的 master URL 推导固定档位。
+async function buildHdStreams(data, { probe = false, fast = false } = {}) {
   const manifest = data.manifest || {};
   const masters = [manifest.hls_h5e_url, manifest.hls_enc_url, manifest.hls_enc2_url].filter(Boolean);
   const seen = new Set();
   const out = [];
   for (const masterUrl of masters) {
+    // 快速回源：master URL 由播放 API 直接下发，路径结构固定，无需再请求 master。
+    // 推导出的候选交给外层按画质并发探测，未达阈值再回退完整链路。
+    if (fast) {
+      buildFallbackHdCandidates(masterUrl, seen, out);
+      if (out.length) break;
+      continue;
+    }
+
     let qualities = [];
     let masterOk = false;
     try {
@@ -834,50 +883,25 @@ async function buildHdStreams(data) {
     // 关键：Vercel 海外节点访问央视 h5e CDN 极不稳定（403/超时），但客户端
     // （国内电视）访问正常。master 探测失败时不能丢弃整个 h5e 源，而是用
     // API 下发的 master URL 推导固定档位 URL，交给客户端自己请求。
-    // 央视 h5e 档位号固定为 2000/1200/850/450（1080P 为 4000）。
     if (!masterOk) {
-      const fallbackCodes = ['2000', '1200', '850', '450'];
-      const FALLBACK_RES = {
-        '2000': { width: 1280, height: 720, bandwidth: 2048000 },
-        '1200': { width: 1280, height: 720, bandwidth: 1228800 },
-        '850':  { width: 640,  height: 360, bandwidth: 870400 },
-        '450':  { width: 480,  height: 270, bandwidth: 460800 }
-      };
-      for (const code of fallbackCodes) {
-        if (seen.has(code)) continue;
-        const url = tierUrlFromMaster(masterUrl, code);
-        if (!url) continue;
-        seen.add(code);
-        const res = FALLBACK_RES[code];
-        out.push({
-          url,
-          name: `原画 ${res.height >= 720 ? res.height + 'P' : res.width + 'x' + res.height} [${code}] 网页源·加密流`,
-          behaviorHints: { notWebReady: false },
-          _needsDecrypt: true,
-          _source: 'h5e',
-          _code: code,
-          _width: res.width,
-          _height: res.height,
-          width: res.width, height: res.height, bandwidth: res.bandwidth
-        });
-      }
+      const fallbackCodes = buildFallbackHdCandidates(masterUrl, seen, out);
       logger.warn('STREAM', 'h5e master 探测失败，已用 master URL 推导固定档位（交客户端请求）', {
         masterUrl, fallbackCodes, reason: 'Vercel 海外节点访问央视 h5e CDN 返回 403/超时，客户端国内可正常访问'
       });
       break;
     }
 
-    // master 可读：用真实档位，探测仅作存在性校验（失败仍保留，交客户端判断）
+    // master 可读：用真实档位。probe=true 时才逐档校验（默认关闭，由外层统一短路探测）。
     const checks = await mapLimit(qualities, 6, async q => {
       const code = (q.url.match(/\/hls\/(\d+)\//) || [])[1] || '';
       if (!code || seen.has(code)) return null;
       seen.add(code);
-      let ok = false;
-      try {
-        const b = await httpGet(q.url, { timeout: 3000, ttl: STREAM_TTL, noRetry: true });
-        ok = /^#EXTM3U/.test(b) && /\.ts/.test(b);
-      } catch (e) { ok = false; }
-      // 探测失败不丢弃：master 已确认档位存在，可能是海外节点临时 403
+      if (probe) {
+        try {
+          const b = await httpGet(q.url, { timeout: 3000, ttl: STREAM_TTL, noRetry: true });
+          void b;
+        } catch (e) { /* master 已确认档位存在，探测失败仍保留 */ }
+      }
       let label;
       if (q.height >= 1080) label = '原画 1080P';
       else if (q.height >= 720) label = '原画 720P';
@@ -902,8 +926,10 @@ async function buildHdStreams(data) {
   return out.sort((a, b) => (b.bandwidth || 0) - (a.bandwidth || 0));
 }
 
-// 画质从高到低排序：真实分辨率 → 宽度 → 带宽；同画质时稳定直连源优先。
-// 之前的版本把全部稳定源放在解密源前面，导致 480x270 排在真 720P/1080P 之前。
+// 画质从高到低排序：真实分辨率 → 宽度 → 带宽。
+// 严格按画质，与「加密 / 不加密」无关：若稳定源（不加密）的真实画质高于加密源，
+// 稳定源同样排在前面；反之加密源画质更高则加密源优先。同画质时不再按来源做偏向，
+// 依赖 JS 稳定排序保留候选生成顺序，结果确定且可复现。
 function compareStreamQuality(a, b) {
   const ah = Number(a._height) || 0, bh = Number(b._height) || 0;
   if (ah !== bh) return bh - ah;
@@ -912,13 +938,52 @@ function compareStreamQuality(a, b) {
   const ab = Number(a._bandwidth || a.bandwidth) || 0;
   const bb = Number(b._bandwidth || b.bandwidth) || 0;
   if (ab !== bb) return bb - ab;
-  if (a._source !== b._source) return a._source === 'stable' ? -1 : 1;
   return 0;
 }
 
-async function getStreamsForEpisode(episodeUrl) {
-  // v7：排序按真实画质降序；日志精确记录失败步骤
-  const cacheKey = 'streams:v7:withHD:' + episodeUrl;
+// 按真实画质从高到低分批并发探测候选流：可用源 > 2（即拿到 3 个可用源）立即停止
+// 后续批次，直接返回结果。目的：把 stream 路径的源站请求从「全档位探测」降到
+// 「头部高质量档位」，高画质批次先发，批内并发缩短耗时。
+// 注意：未探测到的候选不再返回——用户明确要求够数即停，避免把未验证的低质源
+// 混入结果；若全部失败则走调用方的 chapters / master 兜底。
+// 返回 { streams, enough }：enough=true 表示已达到阈值、streams 是已验证的高画质源；
+// enough=false 表示探测耗尽仍未达阈值——调用方据此回退到完整链路（拉 master + 全量探测），
+// 而不是把探测失败的候选直接丢弃。
+async function probeStreamsByQuality(candidates, { timeout = 3000, concurrency = 2, threshold = 2 } = {}) {
+  const ordered = [...candidates].sort(compareStreamQuality);
+  const accepted = [];
+  let probed = 0;
+  let stopReason = '候选已耗尽，未达阈值';
+  for (let i = 0; i < ordered.length; i += concurrency) {
+    if (accepted.length >= threshold) {
+      stopReason = `已达 ${threshold} 个可用源，提前返回`;
+      break;
+    }
+    const batch = ordered.slice(i, i + concurrency);
+    probed += batch.length;
+    const results = await Promise.all(batch.map(async c => {
+      try {
+        const body = await httpGet(c.url, { timeout, ttl: STREAM_TTL, noRetry: true });
+        return /^#EXTM3U/.test(body) ? c : null;
+      } catch (e) { return null; }
+    }));
+    for (const r of results) if (r) accepted.push(r);
+  }
+  const enough = accepted.length >= threshold;
+  if (enough) stopReason = `已达 ${threshold} 个可用源，提前返回`;
+  accepted.sort(compareStreamQuality);
+  logger.info('STREAM', '按画质并发探测完成', {
+    candidates: ordered.length, probed, accepted: accepted.length,
+    threshold, enough, concurrency, batchCount: Math.ceil(ordered.length / concurrency),
+    acceptedNames: accepted.map(s => s.name), stopReason
+  });
+  return { streams: accepted, enough };
+}
+
+async function getStreamsForEpisode(episodeUrl, { fastReturn = true } = {}) {
+  // v10：fastReturn 开启时跳过 master 拉取、按画质并发探测（够 2 个即返回，
+  // 不足则回退完整链路）；关闭时全量探测所有候选。缓存 key 区分两种模式。
+  const cacheKey = 'streams:v10:' + (fastReturn ? 'fast' : 'full') + ':' + episodeUrl;
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
@@ -963,12 +1028,49 @@ async function getStreamsForEpisode(episodeUrl) {
     });
   }
 
-  // 步骤 C：生成稳定源 + 网页解密源（并行，缩短总耗时）
-  const [stable, hd] = await Promise.all([
-    buildQualityStreams(data || {}).catch(() => []),
-    buildHdStreams(data || {}).catch(() => [])
-  ]);
-  let streams = [...stable, ...hd];
+  // 步骤 C：按模式生成候选。
+  // fastReturn 开启（快速回源）：
+  //   1) 零网络开销地从播放 API 数据推导固定档位候选（不拉 master，省一次串行往返）；
+  //   2) 按画质从高到低分批并发探测，拿到 2 个可用源即提前返回；
+  //   3) 未达 2 个则回退完整链路（拉 master + 全量探测 + 返回全部候选），不丢弃任何源。
+  // fastReturn 关闭：直接走完整链路，返回全部候选，探测仅作存在性校验（失败仍保留）。
+  let streams;
+  if (fastReturn) {
+    const [stableFast, hdFast] = await Promise.all([
+      buildQualityStreams(data || {}, { fast: true }).catch(() => []),
+      buildHdStreams(data || {}, { fast: true }).catch(() => [])
+    ]);
+    const fastCandidates = [...stableFast, ...hdFast];
+    const probe = await probeStreamsByQuality(fastCandidates, { threshold: 2 });
+    if (probe.enough) {
+      streams = probe.streams;
+      logger.info('STREAM', '快速回源命中：返回已验证的高画质源', {
+        streams: streams.length, names: streams.map(s => s.name)
+      });
+    } else {
+      logger.warn('STREAM', '快速回源未达 2 个可用源，回退完整链路', {
+        validated: probe.streams.length, fastCandidates: fastCandidates.length
+      });
+      const [stable, hd] = await Promise.all([
+        buildQualityStreams(data || {}).catch(() => []),
+        buildHdStreams(data || {}, { probe: true }).catch(() => [])
+      ]);
+      streams = [...stable, ...hd];
+      logger.info('STREAM', '完整链路回退：返回全部候选源', {
+        candidates: streams.length, names: streams.map(s => s.name)
+      });
+    }
+  } else {
+    const [stable, hd] = await Promise.all([
+      buildQualityStreams(data || {}).catch(() => []),
+      buildHdStreams(data || {}, { probe: true }).catch(() => [])
+    ]);
+    streams = [...stable, ...hd];
+    logger.info('STREAM', '全量模式：返回全部候选源', {
+      candidates: streams.length,
+      names: streams.map(s => s.name)
+    });
+  }
 
   // 兜底 1：从 chapters 取可用直链
   if (!streams.length && data && data.video) {
