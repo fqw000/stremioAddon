@@ -131,3 +131,13 @@ npx vercel --prod
   - 兜底保留：官方源不足阈值时继续拉完全部线路（如 mqp 仅 1 官方源，仍返回
     1 官方 + 8 catvod），不会因提前终止丢结果。
   - 可用官方源权重表在 `OFFICIAL_WEIGHT`，可按后续实测调整。
+
+## HLS 去广告代理（2026-12-02）
+
+- **catvod 源 m3u8 统一走代理**：`lib/providers.js` 的 `proxyHlsUrl()` 把 catvod 资源站的
+  m3u8 直链包装成 `https://hls.wangqifei.eu.org/hls?url=<原始m3u8>` 再返回，用于去广告。
+  例：`https://v.lzcdn27.com/20261105/21433_ca9a3c01/index.m3u8` →
+      `https://hls.wangqifei.eu.org/hls?url=https://v.lzcdn27.com/20261105/21433_ca9a3c01/index.m3u8`
+- 仅对 m3u8/m3u 生效（HLS 代理只处理清单），mp4 直连保持原样；已带代理前缀的不重复包装（幂等）。
+- **官方源（parse_ 解析出的直链）不走代理**，保持原始可播直链。
+- 实测：mqp 首集 8 条 catvod 全部包上代理，官方源 0 误加。

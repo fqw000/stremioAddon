@@ -62,6 +62,21 @@ export function isDirectPlayUrl(url) {
   return typeof url === 'string' && /^https?:\/\//i.test(url) && /\.(m3u8?|mp4)(\?|$)/i.test(url);
 }
 
+/**
+ * HLS 去广告代理（用户指定）：把 catvod 的 m3u8 直链包一层代理再返回。
+ *   例：https://v.lzcdn27.com/x/index.m3u8
+ *     → https://hls.wangqifei.eu.org/hls?url=https://v.lzcdn27.com/x/index.m3u8
+ * 只对 m3u8/m3u 生效（代理只处理 HLS 清单，mp4 直连保持原样）；
+ * 已带代理前缀的不重复包装（幂等）。
+ */
+const HLS_PROXY = 'https://hls.wangqifei.eu.org/hls?url=';
+export function proxyHlsUrl(url) {
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return url;
+  if (!/\.m3u8?(\?|$)/i.test(url)) return url;          // 仅 m3u8/m3u
+  if (url.startsWith(HLS_PROXY)) return url;             // 幂等：不重复包
+  return HLS_PROXY + url;
+}
+
 /** 是否为官方源 parse_ 令牌 */
 export function isParseToken(url) {
   return typeof url === 'string' && url.startsWith('parse_');
@@ -193,7 +208,7 @@ export async function detailToStreams(detail, enabledProviders = null, episode =
           catvod.push({
             name: label,
             title: `${label}｜资源站`,
-            url,
+            url: proxyHlsUrl(url), // catvod m3u8 统一走 HLS 去广告代理
             behaviorHints: { notWebReady: false, bingeGroup: pf.code },
           });
         }
