@@ -1,17 +1,8 @@
-# 金牌影视 + 555 · Stremio Addon
+# 金牌影视 · Stremio Addon
 
-> 一个为 **Stremio** 打造的影视插件，对接「金牌影视」资源站（jpyy），并**实验性支持**「555 电影」站。支持目录浏览、关键词搜索、元数据获取与流媒体播放，兼容站内 ID 与 IMDb ID 双格式。
+> 一个为 **Stremio** 打造的影视插件，对接「金牌影视」资源站（jpyy）。支持目录浏览、关键词搜索、元数据获取与流媒体播放，兼容站内 ID 与 IMDb ID 双格式。
 
 基于 **Vercel Edge Functions** 部署，配合 **Upstash Redis** 实现跨实例缓存，全链路响应迅速、稳定、可扩展。
-
-> ⚠️ **关于 555 源**
-> 555 站点为**实验性支持**，不纳入长期维护。原因：
-> - 站点有反爬挑战（JS 暴力搜索），维护成本高
-> - 站点无搜索 API，仅能分类浏览
-> - 站点结构可能随时变更
-> - **后期可能随时删除该源**
-> 
-> 建议使用 555 源时**不要依赖其长期稳定性**。
 
 ---
 
@@ -28,7 +19,6 @@
 - [ID 格式](#id-格式)
 - [域名动态追踪](#域名动态追踪)
 - [多语言 IMDb 匹配](#多语言-imdb-匹配)
-- [555 源说明](#555-源说明)
 - [调试与测试](#调试与测试)
 - [常见问题](#常见问题)
 - [技术栈](#技术栈)
@@ -40,20 +30,17 @@
 ## 核心特性
 
 - **完整功能** — 支持 `catalog`、`meta`、`stream`、`search` 四大接口，与 Stremio 官方规范对齐
-- **双源架构** — jpyy（主）+ 555（实验），用户可独立开关
 - **双 ID 体系** — 同时兼容站内 ID (`jp146932`) 与 IMDb ID (`tt0109830`)，与其他 Addon 无缝协作
 - **多语言 IMDb 匹配** — 通过 TMDB 别名搜索（含中/英/日/韩/俄/印地等），解决英文原名匹配不到中文资源的问题
 - **剧集精解** — 正确处理「每季独立条目」的资源站数据模型
 - **三级缓存** — 内存 → Upstash Redis → Vercel CDN，有效降低源站压力
 - **Redis 冷却降级** — Redis 慢响应时自动降级到内存缓存，避免长时间等待
 - **官方域名 API** — 通过 `jpyy.com` 的官方接口 `getDomain` 直接获取最新域名列表
-- **JS 挑战求解** — 自动求解 555 站点的 MD5 暴力搜索挑战
 - **配置化开关** — 源开关、类型筛选、Stream 开关全部通过 URL 参数控制
 - **零依赖部署** — 无第三方依赖，仅用原生 `fetch`，一键部署到 Vercel
 <!-- 🔄 更新：新增 3 条稳定性/性能特性 -->
 - **并发请求去重** — `inflight` Map + 提前 set 占位，Stremio 一次搜索打 5 个分类只回源 1 次；meta/stream 同时请求只解析 1 次
 - **Meta 解析并发化** — 拉别名 ∥ 主标题搜索并行执行，配合候选标题条件精简（纯中文 ≥ 2 时 3+1，否则 6），TT 电影冷启动省 2-4s
-- **555 Stream 分批并行** — 4 个源分 2 批并行解析，避免 555 反爬风暴，同时把串行 4.2s 压到 3.9s
 
 ---
 
@@ -78,10 +65,10 @@
 │  │              Handler 层                       │    │
 │  │   路由解析 · 源分发 · 响应封装                 │    │
 │  └──────────────────────────────────────────────┘    │
-│  ┌──────────────────────┬───────────────────────┐    │
-│  │   Adapter (jpyy)     │   Adapter (555)       │    │
-│  │   站点请求 · RSC 解析 │   HTML 解析 · 挑战求解│    │
-│  └──────────────────────┴───────────────────────┘    │
+│  ┌──────────────────────────────────────────────┐    │
+│  │              Adapter (jpyy)                   │    │
+│  │             站点请求 · RSC 解析                │    │
+│  └──────────────────────────────────────────────┘    │
 │  ┌──────────────────────────────────────────────┐    │
 │  │             Resolver 层                       │    │
 │  │   IMDb 解析 · 多语言匹配 · 缩略图获取           │    │
@@ -96,13 +83,11 @@
 │  └──────────────────────────────────────────────┘    │
 └──────────────────────────────────────────────────────┘
                         │
-            ┌───────────┴───────────┐
-            ▼                       ▼
-┌──────────────────────┐  ┌──────────────────────┐
-│   jpyy 资源站         │  │   555 资源站          │
-│   0996zp.com         │  │   555zxdy.cc         │
-│  （域名动态追踪）      │  │  （用户配置域名）      │
-└──────────────────────┘  └──────────────────────┘
+                        ▼
+┌──────────────────────────────────────────────────────┐
+│                  jpyy 资源站                          │
+│                  0996zp.com（域名动态追踪）            │
+└──────────────────────────────────────────────────────┘
 ```
 
 ---
@@ -118,12 +103,9 @@ jpyyVecel/
 │   ├── configure.css
 │   └── configure.js
 ├── src/
-│   ├── handler.js            # 主处理逻辑（路由分发 + 源分发）
+│   ├── handler.js            # 主处理逻辑（路由分发）
 │   ├── adapter.js            # jpyy 站点适配器
-│   ├── adapter-555.js        # 555 站点适配器（实验性）
-│   ├── parser-555.js         # 555 HTML 解析器（纯函数）
-│   ├── challenge-555.js      # 555 JS 挑战求解器
-│   ├── manifest.js           # Stremio 清单（支持多源动态生成）
+│   ├── manifest.js           # Stremio 清单（按配置动态生成）
 │   ├── config.js             # 全局配置（支持用户配置覆盖）
 │   ├── cache.js              # 多级缓存（内存 + Redis + 冷却降级）
 │   ├── domain-resolver.js    # jpyy 域名动态追踪
@@ -133,7 +115,7 @@ jpyyVecel/
 │   ├── http.js               # HTTP 客户端（超时/重试/域名切换）
 │   └── helper.js             # 工具函数（Hash / Utils）
 <!-- 🔄 更新：health.js 描述 -->
-├── health.js                 # 完整 E2E 冒烟测试（46 项，覆盖双源全接口）
+├── health.js                 # 完整 E2E 冒烟测试（覆盖 jpyy 全接口）
 ├── vercel.json               # Vercel 路由配置
 ├── package.json
 └── README.md
@@ -235,14 +217,12 @@ https://stremio.yourdomain.com/configure
 
 | 分组 | 配置项 | 键 | 默认值 | 说明 |
 |------|-------|-----|--------|------|
-| **源开关** | 启用的影视源 | `srcs` | `['jpyy', '555']` | 至少选一个 |
 | **jpyy** | 资源站域名 | `bd` | `0996zp.com` | 高级用户可自定义 |
 | **jpyy** | TMDB API Key | `tk` | 内置 | 防止限流，可选 |
 | **jpyy** | 支持类型 | `cats` | 全部 5 类 | 电影/电视剧/综艺/动漫/短剧 |
 | **jpyy** | 启用 IMDb 解析 | `imdb` | `true` | 支持 tt 格式 |
 | **jpyy** | 启用 Stream | `stream` | `true` | 关闭后仅提供目录和元数据 |
-| **555** | 555 域名 | `d555` | `www.555zxdy.cc` | 站点域名变更时可修改 |
-| **555** | 555 分类 | `c555` | 全部 7 类 | 电影/剧集/动漫/综艺/短剧/体育/今日更新 |
+| **jpyy** | 过滤 IP 播放链接 | `banIp` | `true` | 关闭后保留含 IP 的 stream |
 
 ### 配置传递方式
 
@@ -254,18 +234,6 @@ https://stremio.yourdomain.com/configure
 ```
 
 ### 配置示例
-
-**只启用 jpyy（关闭 555）**：
-
-```javascript
-{ srcs: ['jpyy'] }
-```
-
-**只启用 555**：
-
-```javascript
-{ srcs: ['555'] }
-```
 
 **关闭 Stream 功能**：
 
@@ -319,18 +287,8 @@ GET /manifest.json
 | **jpyy** | `jinpai-variety` / `variety` | series | jpyy - 综艺 |
 | **jpyy** | `jinpai-anime` / `anime` | series | jpyy - 动漫 |
 | **jpyy** | `jinpai-short` / `short` | series | jpyy - 短剧 |
-| **555** | `555-movie` | movie | 555 - 电影 |
-| **555** | `555-series` | series | 555 - 剧集 |
-| **555** | `555-anime` | series | 555 - 动漫 |
-| **555** | `555-variety` | series | 555 - 综艺 |
-| **555** | `555-short` | series | 555 - 短剧 |
-| **555** | `555-sports` | series | 555 - 体育 |
-| **555** | `555-new` | series | 555 - 今日更新 |
 
-**ID 前缀**：
-
-- 启用 jpyy → `['tt', 'jp']`
-- 启用 555 → `['dy555']`
+**ID 前缀**：`['tt', 'jp']`
 
 ### Catalog · 浏览
 
@@ -338,15 +296,11 @@ GET /manifest.json
 GET /catalog/:type/:id.json?skip=0
 ```
 
-**注意**：555 源**无分页**，`skip > 0` 时返回空数组。
-
 ### Catalog · 搜索
 
 ```http
 GET /catalog/:type/:id/search=:query.json
 ```
-
-**注意**：555 源**无搜索**，只有 jpyy 支持。
 
 ### Meta
 
@@ -360,8 +314,6 @@ GET /meta/:type/:id.json
 | `jpXXXXX:S:E` | jpyy | 站内剧集 | `jp146932:1:1` |
 | `ttXXXXXXX` | jpyy | IMDb 电影 | `tt0109830` |
 | `ttXXXXXXX:S:E` | jpyy | IMDb 剧集 | `tt0455275:4:5` |
-| `dy555XXXXX` | 555 | 555 电影 | `dy55512345` |
-| `dy555XXXXX:S:E` | 555 | 555 剧集 | `dy55512345:1:1` |
 
 ### Stream
 
@@ -369,10 +321,7 @@ GET /meta/:type/:id.json
 GET /stream/:type/:id.json
 ```
 
-**555 源特点**：
-- 多源聚合（每个线路返回一个 stream）
-- `stream.name` = 影片名称
-- `stream.title` = 线路名称（如"线路1"）
+`stream.name` 由影片名与请求 ID 组成，剧集附带 `SxxEyy` 信息。
 
 ### 调试接口
 
@@ -382,8 +331,6 @@ GET /stream/:type/:id.json
 | `/debug/domains?action=clear` | 清空 jpyy 域名缓存 |
 | `/debug/domains?action=api` | 测试 jpyy 官方域名 API |
 | `/debug/cache` | 缓存统计 |
-| `/debug/555` | 555 站点状态 |
-| `/debug/555?action=clear` | 清空 555 挑战 cookie 缓存 |
 
 ---
 
@@ -411,11 +358,6 @@ GET /stream/:type/:id.json
 | **TMDB 元数据** | - | 7 天 | - |
 | **TMDB 缩略图** | - | 7 天 | - |
 | **当前域名** | - | 7 天 | - |
-| **555 Catalog** | 60s | 5 分钟 | 5 分钟 |
-| **555 Detail** | 60s | 30 分钟 | 10 分钟 |
-| **555 Episodes** | 60s | 30 分钟 | - |
-| **555 Stream** | 60s | 3 分钟 | 1 分钟 |
-| **555 挑战 cookie** | - | 400s | - |
 
 <!-- 🔄 更新：Redis 冷却机制改为 dev/生产对比 -->
 ### Redis 冷却降级机制
@@ -433,13 +375,11 @@ GET /stream/:type/:id.json
 
 **原因**：从中国访问 Upstash 经常 700-800ms，本地 `vercel dev` 的网络栈更慢。生产环境的严格阈值在本地会频繁触发冷却，导致所有缓存失效。按环境区分后，本地开发不再被无意义的冷却打断。
 
-**空结果保护**：`fetchCatalog` / `fetchCatalog555` 解析失败或返回空数组时**不写入缓存**（避免 5 分钟内用户刷新全部空白页）。
+**空结果保护**：`fetchCatalog` 解析失败或返回空数组时**不写入缓存**（避免 5 分钟内用户刷新全部空白页）。
 
 ---
 
 ## ID 格式
-
-### jpyy 源
 
 ```
 jp146870           → 电影
@@ -448,24 +388,9 @@ tt0109830          → 阿甘正传（IMDb 电影）
 tt0455275:4:5      → 越狱 第 4 季第 5 集（IMDb 剧集）
 ```
 
-### 555 源
-
-555 源使用 `dy555` 前缀（**不含冒号**）：
-
-```
-dy55512345         → 电影
-dy55512345:1:1     → 剧集：第 1 季第 1 集（season 恒为 1）
-```
-
-> **为什么用 `dy555` 而不是 `555:`？**
-> 
-> Stremio 客户端用 `:` 识别 season/episode 分隔符。若用 `555:` 前缀，则 `555:12345:1:1` 会被解析为 `baseId=555, season=12345, episode=1`，错乱。
-
 ---
 
 ## 域名动态追踪
-
-### jpyy 源
 
 **三层策略**：
 
@@ -489,28 +414,6 @@ dy55512345:1:1     → 剧集：第 1 季第 1 集（season 恒为 1）
 
 ```
 sign = SHA1(MD5(sorted_params + "&key=" + SIGN_KEY + "&t=" + t))
-```
-
-### 555 源
-
-**域名来源**：
-
-```
-① 用户配置 d555（最高优先级，失败不切换）
-    ↓ 未配置
-② 内存记录的成功域名（实例级）
-    ↓ 未命中
-③ 硬编码默认域名 555zxdy.cc
-    ↓ 失败
-④ 硬编码备用域名列表
-    ↓ 失败
-⑤ 发布页 zxdy91.com 动态提取（新增）
-```
-
-**手动清空**：
-
-```bash
-curl "https://your-domain.vercel.app/debug/555?action=clear"
 ```
 
 ---
@@ -548,79 +451,6 @@ TMDB 返回的标题往往是**英文原名**（如 `3 Body Problem`），而站
 
 ---
 
-## 555 源说明
-
-> ⚠️ **555 源为实验性支持，不纳入长期维护，后期可能随时删除。**
-
-<!-- 🔄 更新：补充多源合并 + 分批并行 -->
-### 支持的功能
-
-| 功能 | 状态 | 备注 |
-|------|------|------|
-| 分类浏览 | ✅ | |
-| 详情解析 | ✅ | |
-| 剧集列表（多源） | ✅ | 按集合并多源，Metadata 正确展示全部集数（如 467 集） |
-| 播放地址解析 | ✅ | |
-| 多源 Stream 聚合 | ✅ | **分批并行**（`BATCH=2`），兼顾速度与反爬 |
-| JS 挑战自动求解 | ✅ | |
-| 搜索 | ❌ | 站点验证码限制 |
-| IMDb 映射 | ❌ | 依赖搜索 |
-| 域名动态追踪 | ❌ | 硬编码 + 用户配置 |
-
-### 技术特点
-
-**1. 多源聚合**
-
-555 站点的同一影片有多个线路（"线路1"、"线路2"、...）。每个线路有独立的剧集列表。本 Addon：
-
-- `parseEpisodes555` 返回**按源分组**结构
-- `mergeEpisodesFromSources` 合并成"按集分组、每集带所有源"
-- Stream 流程遍历所有源，每个源生成一个 stream
-
-**2. JS 挑战求解**
-
-555 站点有 JS 反爬挑战（MD5 暴力搜索）：
-
-```javascript
-var C="5971483.31c722db25b288157883b1a012d3ada5",D=3,P="000";
-// 暴力搜索 n，使 md5(C + ":" + n).slice(0, D) === P
-```
-
-求解器：
-- 纯 JS 实现，无依赖
-- D=3 时耗时 5-60ms（迭代约 4000 次）
-- 解出的 cookie 存入 Redis（TTL 400s）
-
-**3. 缓存隔离**
-
-所有 555 缓存 key 带 `555:` 前缀，与 jpyy 完全隔离。
-
-<!-- 🔄 更新：新增 2 个技术特点 -->
-**4. Meta 剧集合集正确性**
-
-555 站点同一影片通常有多个源，早期实现只从第一个源读集数，导致部分剧集只显示 1 集。现已改为 `mergeEpisodesFromSources` 合并所有源后按集名去重，正确展示全部集数（如"宝岛西米乐" 6 个源合并后 467 集）。
-
-**5. Stream 分批并行**
-
-555 播放页有反爬机制，4 个源完全并发会触发拦截。改为 `BATCH=2`（每批 2 个并行，批间串行），实测 4 源耗时从 ~4.2s 压到 ~3.9s，且反爬安全。
-
-### 未实现功能的原因
-
-| 功能 | 原因 |
-|------|------|
-| 搜索 | 受限于苹果 CMS 搜索验证码（`verify_check`），需要已通过验证的 `PHPSESSID` |
-| IMDb 映射 | 依赖搜索功能 |
-| 采集 API | 站点管理员已关闭 |
-| 域名动态追踪 | 用户决定用硬编码 + 用户配置 |
-
-### 后期规划
-
-- 保持现状，**不主动维护**
-- 如果站点结构变更导致解析失败，**可能直接删除该源**
-- 用户如遇到 555 源问题，建议**关闭该源**，使用 jpyy 源
-
----
-
 ## 调试与测试
 
 ### 本地开发
@@ -651,16 +481,16 @@ STRICT=1 node health.js
 
 | 分组 | 覆盖点 |
 |------|--------|
-| **Manifest** | 默认配置、单源、分类筛选、边界兜底、stream 设计约束 |
-| **jpyy Catalog** | 5 类浏览、分页去重、搜索、并发去重（本地自动跳过） |
-| **555 Catalog** | 7 类浏览、无分页、无搜索 |
+| **Manifest** | 默认配置、分类筛选、边界兜底、stream 设计约束 |
+| **jpyy Catalog** | 5 类浏览、分页去重、搜索、并发去重 |
 | **Meta 类型正确性** | ★ 严格校验 `meta.type === 'movie' / 'series'`（能抓到历史 bug） |
 | **Meta videos 格式** | series 的 `videos[].id` 必须含 `:`，season/episode 为数字 |
-| **555 Meta 合集** | videos 数量 ≥ 源内最大集数（合并正确性） |
-| **Stream** | movie/series、555 多源、stream=false 源隔离 |
+| **Stream** | movie/series、stream=false 返回空 |
+| **移除校验** | 旧 555 目录 ID / 调试端点 / dy555 前缀不再生效 |
 | **响应头** | Content-Type / CORS / Cache-Control s-maxage |
 | **边界** | 非法 cfg / 空 cfg / 8KB cfg / 未知 catalogId / /configure |
-| **Debug** | 域名 / 缓存 / 555 状态字段完整性 |
+| **Debug** | 域名 / 缓存状态字段完整性 |
+| **缓存** | 空结果不污染缓存、CDN 命中（本地自动跳过） |
 
 **本地环境**（`BASE_URL=localhost`）自动跳过 CDN HIT 断言，避免"缓存未生效"的误报。
 
@@ -707,7 +537,7 @@ x-vercel-cache: HIT
 
 ### Q1：Stremio 中搜索无结果？
 
-确认 `manifest.js` 的 `catalogs` 中已声明 `extra` 字段（jpyy 需要）：
+确认 `manifest.js` 的 `catalogs` 中已声明 `extra` 字段：
 
 ```javascript
 {
@@ -719,8 +549,6 @@ x-vercel-cache: HIT
   ],
 }
 ```
-
-555 源无搜索，`extra` 只保留 `skip`。
 
 ### Q2：剧集详情页只显示 S1E1？
 
@@ -762,53 +590,13 @@ curl "https://your-domain/debug/domains" | jq .current
 curl "https://your-domain/debug/domains?action=clear"
 ```
 
-### Q5：555 源解析失败？
-
-**排查步骤**：
-
-```bash
-# 1. 检查 555 状态
-curl "https://your-domain/debug/555" | jq .
-
-# 2. 清空挑战 cookie 缓存
-curl "https://your-domain/debug/555?action=clear"
-
-# 3. 手动访问站点验证
-# 浏览器打开 https://www.555zxdy.cc
-```
-
-**如果站点结构变更** → 可能需要在 `parser-555.js` 中更新正则。
-
-**如果站点长期不可达** → 建议在配置页面关闭 555 源。
-
-### Q6：如何关闭 555 源？
-
-**方法 1**：配置页面
-
-访问 `/configure`，取消勾选「555 电影」，生成安装链接。
-
-**方法 2**：URL 参数
-
-```
-https://your-domain/manifest.json?cfg=eyJzcmNzIjpbImpweXkiXX0
-```
-
-（`eyJzcmNzIjpbImpweXkiXX0` = `{"srcs":["jpyy"]}`）
-
-**方法 3**：修改 `config.js` 默认值
-
-```javascript
-// 把默认源改为只有 jpyy
-enabledSources = ['jpyy'];
-```
-
-### Q7：如何降低 Redis 用量？
+### Q5：如何降低 Redis 用量？
 
 - 增大缓存 TTL（如 Catalog 从 5 分钟改为 10 分钟）
 - 减少写入频次（仅缓存成功响应）
 - 升级 Upstash 套餐（免费额度 10k 命令/天）
 
-### Q8：Vercel 返回 403 / Security Checkpoint？
+### Q6：Vercel 返回 403 / Security Checkpoint？
 
 **原因**：短时间内大量请求触发 Vercel 安全防护。
 
@@ -819,8 +607,7 @@ enabledSources = ['jpyy'];
 
 **Stremio 客户端不会被拦**（有正常的 User-Agent）。
 
-<!-- 🔄 更新：新增 Q9 -->
-### Q9：本地 `vercel dev` 里 inflight 并发去重完全不生效？
+### Q7：本地 `vercel dev` 里 inflight 并发去重完全不生效？
 
 **现象**：Stremio 一次搜索打 5 个分类，`vercel dev` 日志显示 5 个请求全部进入 `doSearchVideos`，`[Adapter] ⏳ 等待进行中的搜索` 0 次命中，5 个 HTTP 全打源站。
 
@@ -886,21 +673,16 @@ curl "https://your-domain/catalog/series/jinpai-series/search=阿甘.json"
   ├─ Stream 开关
   └─ Device ID 动态生成
 
-阶段 6 · 多源扩展（实验性）
-  ├─ 555 源支持
-  ├─ JS 挑战求解
-  ├─ 多源 Stream 聚合
-  └─ 源开关配置
-
-阶段 7 · 稳定性与性能（v1.2.0）
-  ├─ 空结果不污染缓存（fetchCatalog / fetchCatalog555）
+阶段 6 · 稳定性与性能（v1.2.0）
+  ├─ 空结果不污染缓存（fetchCatalog）
   ├─ Redis 冷却阈值按环境区分（dev 放宽，生产收紧）
-  ├─ 555 Meta 剧集合集合并（mergeEpisodesFromSources）
-  ├─ 555 Stream 修复 500 + 分批并行（BATCH=2）
   ├─ searchVideos / resolveImdbToVod inflight 提前 set
   ├─ Meta 解析并发化（拉别名 ∥ 主标题）
   ├─ 候选标题条件精简（纯中文 ≥ 2 时 3+1）
-  └─ health.js 升级为完整 E2E 冒烟测试（46 项，本地自动跳过 CDN 断言）
+  └─ health.js 升级为完整 E2E 冒烟测试（本地自动跳过 CDN 断言）
+
+阶段 7 · 聚焦 jpyy
+  └─ 移除实验性 555 源，仅保留 jpyy 完整功能
 ```
 
 ---
@@ -909,9 +691,7 @@ curl "https://your-domain/catalog/series/jinpai-series/search=阿甘.json"
 
 欢迎提交 Issue 与 Pull Request。若本项目对你有帮助，请给一个 ⭐️ Star。
 
-**注意**：
-- jpyy 源为主要维护对象
-- 555 源为**实验性**，不接受复杂功能新增，**可能随时删除**
+**注意**：本项目仅维护 jpyy 源。
 
 ---
 

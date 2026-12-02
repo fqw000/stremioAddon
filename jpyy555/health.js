@@ -1,19 +1,18 @@
 #!/usr/bin/env node
 
 /**
- * 金牌影视 + 555 · Stremio Addon 完整 E2E 冒烟测试
+ * 金牌影视 · Stremio Addon 完整 E2E 冒烟测试
  *
  * 覆盖：
- *   - Manifest（默认 / 单源 / 分类筛选 / 边界 / Stream 开关设计）
+ *   - Manifest（默认 / 分类筛选 / 边界 / Stream 开关设计）
  *   - jpyy Catalog（浏览 / 分页 / 搜索 / 并发去重 / id 前缀）
- *   - 555 Catalog（浏览 / 无分页 / 无搜索）
  *   - jpyy Meta（movie/series 类型正确性 / videos 格式 / IMDb 解析）
- *   - 555 Meta（movie/series / 多源聚合 / videos 格式）
- *   - Stream（movie/series / 555 多源 / 开关隔离）
+ *   - Stream（movie/series / 开关隔离）
  *   - Search（独立接口 / 响应格式）
  *   - 响应头（Content-Type / CORS / Cache-Control s-maxage）
  *   - 边界（非法 cfg / 空 cfg / 超大 cfg / 配置页）
- *   - Debug（域名 / 缓存 / 555 状态字段完整性）
+ *   - Debug（域名 / 缓存状态字段完整性）
+ *   - 缓存（空结果保护 / CDN 命中，本地自动跳过）
  *   - 缓存（本地自动跳过 CDN 断言）
  *
  * 用法：
@@ -255,7 +254,6 @@ function encodeConfig(cfg) {
 const ctx = {
   manifest: null,
   jpyy: { movieId: null, seriesId: null, seriesEpId: null, ttMovieId: 'tt0133093' },
-  m555: { movieId: null, seriesId: null },
 };
 
 // ==========================================
@@ -299,32 +297,6 @@ async function prefetch() {
       }
     }
   } catch (e) { warn(`jpyy 剧集预取失败: ${e.message}`); }
-
-  // 555 movie 首条
-  try {
-    const r = await request('/catalog/movie/555-movie.json');
-    if (r.ok) {
-      const d = await r.json();
-      const first = d.metas?.[0];
-      if (first) {
-        ctx.m555.movieId = first.id; // 已含 dy555 前缀
-        debug(`555 电影测试 ID: ${ctx.m555.movieId} (${first.name})`);
-      }
-    }
-  } catch (e) { warn(`555 电影预取失败: ${e.message}`); }
-
-  // 555 series 首条
-  try {
-    const r = await request('/catalog/series/555-series.json');
-    if (r.ok) {
-      const d = await r.json();
-      const first = d.metas?.[0];
-      if (first) {
-        ctx.m555.seriesId = first.id.replace(/:1:1$/, '');
-        debug(`555 剧集测试 ID: ${ctx.m555.seriesId} (${first.name})`);
-      }
-    }
-  } catch (e) { warn(`555 剧集预取失败: ${e.message}`); }
 }
 
 // ==========================================
@@ -352,15 +324,14 @@ async function testManifests() {
         assertIncludes(d.resources, 'stream', 'resources') ||
         assertIncludes(d.idPrefixes, 'jp', 'idPrefixes') ||
         assertIncludes(d.idPrefixes, 'tt', 'idPrefixes') ||
-        assertIncludes(d.idPrefixes, 'dy555', 'idPrefixes');
+        assertNotIncludes(d.idPrefixes, 'dy555', 'idPrefixes');
       if (err) return err;
 
       const ids = d.catalogs.map(c => c.id);
       const hasJpyy = ids.some(x => x.startsWith('jinpai-'));
-      const has555 = ids.some(x => x.startsWith('555-'));
       if (!hasJpyy) return '缺少 jpyy 目录';
-      if (!has555) return '缺少 555 目录';
-      if (d.catalogs.length !== 12) return `默认应 12 个目录，实际 ${d.catalogs.length}`;
+      if (ids.some(x => x.startsWith('555-'))) return '不应含 555 目录';
+      if (d.catalogs.length !== 5) return `默认应 5 个目录，实际 ${d.catalogs.length}`;
 
       // 每条 catalog 的 extra 检查
       for (const cat of d.catalogs) {
@@ -369,13 +340,10 @@ async function testManifests() {
         if (cat.id.startsWith('jinpai-') && !cat.extra.some(x => x.name === 'search')) {
           return `jpyy catalog ${cat.id} 缺 search`;
         }
-        if (cat.id.startsWith('555-') && cat.extra.some(x => x.name === 'search')) {
-          return `555 catalog ${cat.id} 不应含 search`;
-        }
       }
       return null;
     },
-  }).then(r => { if (r.ok) r.summary = '12 目录（jpyy 5 + 555 7）'; });
+  }).then(r => { if (r.ok) r.summary = '5 目录（jpyy 5）'; });
 
   // 2. 关闭 Stream —— 验证设计：resources 恒含 stream
   await testEndpoint({
@@ -387,10 +355,10 @@ async function testManifests() {
     },
   });
 
-  // 3. 只 jpyy 电影/电视剧
+  // 3. 只启用 jpyy 电影/电视剧
   await testEndpoint({
     name: 'Manifest · 只 jpyy 电影/电视剧',
-    path: '/manifest.json?cfg=' + encodeConfig({ srcs: ['jpyy'], cats: ['movie', 'series'] }),
+    path: '/manifest.json?cfg=' + encodeConfig({ cats: ['movie', 'series'] }),
     category: '配置',
     validate: (d) => {
       const err =
@@ -404,55 +372,38 @@ async function testManifests() {
     },
   });
 
-  // 4. 只 jpyy 动漫
+  // 4. 只启用 jpyy 动漫
   await testEndpoint({
     name: 'Manifest · 只 jpyy 动漫',
-    path: '/manifest.json?cfg=' + encodeConfig({ srcs: ['jpyy'], cats: ['anime'] }),
+    path: '/manifest.json?cfg=' + encodeConfig({ cats: ['anime'] }),
     category: '配置',
     validate: (d) => assertEq(d.catalogs.length, 1, 'catalog 数量'),
   });
 
-  // 5. 只 555
+  // 5. 旧配置残留 srcs 参数应被忽略，jpyy 仍可用
   await testEndpoint({
-    name: 'Manifest · 只启用 555',
-    path: '/manifest.json?cfg=' + encodeConfig({ srcs: ['555'] }),
-    category: '配置 · 555',
-    validate: (d) => {
-      const err =
-        assertEq(d.catalogs.length, 7, 'catalog 数量') ||
-        assertIncludes(d.idPrefixes, 'dy555', 'idPrefixes') ||
-        assertNotIncludes(d.idPrefixes, 'jp', 'idPrefixes') ||
-        assertNotIncludes(d.idPrefixes, 'tt', 'idPrefixes');
-      if (err) return err;
-      const ids = d.catalogs.map(c => c.id);
-      if (!ids.every(x => x.startsWith('555-'))) return '混入非 555 目录';
-      return null;
-    },
-  });
-
-  // 6. 555 部分分类
-  await testEndpoint({
-    name: 'Manifest · 555 只电影/剧集',
-    path: '/manifest.json?cfg=' + encodeConfig({ srcs: ['555'], c555: ['movie', 'series'] }),
-    category: '配置 · 555',
-    validate: (d) => {
-      const ids = d.catalogs.map(c => c.id);
-      if (d.catalogs.length !== 2) return `应 2 个目录，实际 ${d.catalogs.length}`;
-      if (!ids.includes('555-movie')) return '缺 555-movie';
-      if (!ids.includes('555-series')) return '缺 555-series';
-      return null;
-    },
-  });
-
-  // 7. 都关闭 → 兜底
-  await testEndpoint({
-    name: 'Manifest · srcs=[] 兜底',
-    path: '/manifest.json?cfg=' + encodeConfig({ srcs: [] }),
+    name: 'Manifest · 旧 srcs 参数被忽略',
+    path: '/manifest.json?cfg=' + encodeConfig({ srcs: ['legacy'], cats: ['movie'] }),
     category: '配置 · 边界',
     validate: (d) => {
-      const ids = d.catalogs.map(c => c.id);
-      if (!ids.some(x => x.startsWith('jinpai-'))) return '兜底应保留 jpyy';
-      if (ids.some(x => x.startsWith('555-'))) return '不应含 555';
+      const err = assertEq(d.catalogs.length, 1, 'catalog 数量') ||
+        assertIncludes(d.idPrefixes, 'jp', 'idPrefixes');
+      if (err) return err;
+      if (d.catalogs[0].id !== 'jinpai-movie') return '应返回 jpyy 电影目录';
+      return null;
+    },
+  });
+
+  // 6. 空分类 → 兜底为电影
+  await testEndpoint({
+    name: 'Manifest · cats=[] 兜底',
+    path: '/manifest.json?cfg=' + encodeConfig({ cats: [] }),
+    category: '配置 · 边界',
+    validate: (d) => {
+      const err = assertEq(d.catalogs.length, 1, 'catalog 数量');
+      if (err) return err;
+      if (d.catalogs[0].id !== 'jinpai-movie') return '兜底应保留 jpyy 电影';
+      if (d.catalogs.some(c => c.id.startsWith('555-'))) return '不应含 555 目录';
       return null;
     },
   });
@@ -484,10 +435,10 @@ async function testJpyyCatalog() {
           assertNonEmpty(d.metas, 'metas');
         if (err) return err;
 
-        const allowedPrefixes = ctx.manifest?.idPrefixes || ['jp', 'tt', 'dy555'];
+        const allowedPrefixes = ctx.manifest?.idPrefixes || ['jp', 'tt'];
         for (const m of d.metas) {
           if (!m.id || !m.type || !m.name) return '首条缺 id/type/name';
-          const prefix = ['dy555', 'tt', 'jp'].find(p => m.id.startsWith(p));
+          const prefix = ['tt', 'jp'].find(p => m.id.startsWith(p));
           if (!prefix) return `未知 id 前缀: ${m.id}`;
           if (!allowedPrefixes.includes(prefix)) return `id 前缀 ${prefix} 不在 idPrefixes 内`;
           if (m.type !== cat.expectType && m.type !== 'movie' && m.type !== 'series') {
@@ -578,69 +529,6 @@ async function testConcurrentSearch() {
     warn(`并发搜索仅 ${okCount}/5 成功`);
     stats.warnings.push(`并发搜索 ${okCount}/5 成功`);
   }
-}
-
-// ==========================================
-// 555 Catalog
-// ==========================================
-
-async function test555Catalog() {
-  separator('🎥 555 Catalog 测试');
-
-  const catalogs = [
-    { id: '555-movie', type: 'movie', name: '电影' },
-    { id: '555-series', type: 'series', name: '剧集' },
-    { id: '555-anime', type: 'series', name: '动漫' },
-    { id: '555-variety', type: 'series', name: '综艺' },
-    { id: '555-short', type: 'series', name: '短剧' },
-    { id: '555-sports', type: 'series', name: '体育' },
-    { id: '555-new', type: 'series', name: '今日更新' },
-  ];
-
-  for (const c of catalogs) {
-    await testEndpoint({
-      name: `Catalog · 555 ${c.name}`,
-      path: `/catalog/${c.type}/${c.id}.json`,
-      category: '功能 · 555',
-      validate: (d) => {
-        const err = assertArray(d.metas, 'metas') || assertNonEmpty(d.metas, 'metas');
-        if (err) return err;
-        const first = d.metas[0];
-        if (!first.id) return '首条缺 id';
-        if (!first.id.startsWith('dy555')) return `id 前缀错误: ${first.id}`;
-        if (first.type !== c.type) return `type 应 ${c.type}，实际 ${first.type}`;
-        if (c.type === 'movie') {
-          if (first.id.split(':').length !== 1) return `电影 id 应 1 段，实际 ${first.id}`;
-        } else {
-          if (first.id.split(':').length !== 3) return `剧集 id 应 3 段，实际 ${first.id}`;
-        }
-        return null;
-      },
-    });
-  }
-
-  // 无分页
-  await testEndpoint({
-    name: 'Catalog · 555 无分页（skip=48 应空）',
-    path: '/catalog/movie/555-movie.json?skip=48',
-    category: '功能 · 555',
-    validate: (d) => {
-      if (!Array.isArray(d.metas)) return 'metas 非数组';
-      if (d.metas.length !== 0) return `应空数组，实际 ${d.metas.length} 条`;
-      return null;
-    },
-  });
-
-  // 无搜索（应该被忽略或返回错误，不能崩）
-  await testEndpoint({
-    name: 'Catalog · 555 搜索应被忽略（不崩）',
-    path: `/catalog/movie/555-movie/search=${encodeURIComponent('测试')}.json`,
-    category: '功能 · 555 · 边界',
-    validate: (d) => {
-      if (!Array.isArray(d.metas)) return 'metas 非数组';
-      return null;
-    },
-  });
 }
 
 // ==========================================
@@ -785,98 +673,6 @@ async function testJpyyStream() {
     validate: (d) => {
       if (!Array.isArray(d.streams)) return 'streams 非数组';
       if (d.streams.length !== 0) return '应空数组';
-      return null;
-    },
-  });
-
-  // ★ 关闭 stream 时 555 仍可用
-  const m555Id = ctx.m555.movieId;
-  await testEndpoint({
-    name: 'Stream · stream=false 时 555 仍返回（源隔离）',
-    path: `/stream/movie/${encodeURIComponent(m555Id || '')}.json?cfg=` + encodeConfig({ stream: false }),
-    skipOnFail: !m555Id,
-    category: '配置 · 边界',
-    validate: (d) => {
-      if (!Array.isArray(d.streams)) return 'streams 非数组';
-      if (d.streams.length === 0) return '555 不受 stream 开关影响，应非空';
-      return null;
-    },
-  });
-}
-
-// ==========================================
-// 555 Meta / Stream
-// ==========================================
-
-async function test555MetaStream() {
-  separator('🎬 555 Meta / Stream 测试');
-
-  const movieId = ctx.m555.movieId;
-  const seriesId = ctx.m555.seriesId;
-
-  // 555 电影 meta
-  await testEndpoint({
-    name: 'Meta · 555 电影（类型正确性）',
-    path: `/meta/movie/${encodeURIComponent(movieId || '')}.json`,
-    category: '功能 · 555',
-    skipOnFail: !movieId,
-    validate: (d) => {
-      if (!d.meta) return 'meta 为空';
-      if (d.meta.type !== 'movie') return `type 应 movie，实际 ${d.meta.type}`;
-      if (!d.meta.id.startsWith('dy555')) return `id 前缀错: ${d.meta.id}`;
-      if (d.meta.id.split(':').length !== 1) return `电影 meta.id 应 1 段: ${d.meta.id}`;
-      return null;
-    },
-  });
-
-  // 555 剧集 meta
-  await testEndpoint({
-    name: 'Meta · 555 剧集（videos 格式）',
-    path: `/meta/series/${encodeURIComponent(seriesId || '')}.json`,
-    category: '功能 · 555',
-    skipOnFail: !seriesId,
-    validate: (d) => {
-      if (!d.meta) return 'meta 为空';
-      if (d.meta.type !== 'series') return `type 应 series，实际 ${d.meta.type}`;
-      if (d.meta.id.includes(':')) return `meta.id 应影片级: ${d.meta.id}`;
-      if (!Array.isArray(d.meta.videos) || d.meta.videos.length === 0) return 'videos 为空';
-      for (const v of d.meta.videos) {
-        if (v.id.split(':').length !== 3) return `videos[].id 应 3 段: ${v.id}`;
-        if (v.season !== 1) return `season 应恒 1`;
-      }
-      return null;
-    },
-  });
-
-  // 555 电影 stream
-  await testEndpoint({
-    name: 'Stream · 555 电影',
-    path: `/stream/movie/${encodeURIComponent(movieId || '')}.json`,
-    category: '功能 · 555',
-    skipOnFail: !movieId,
-    validate: (d) => {
-      const err = assertArray(d.streams, 'streams') || assertNonEmpty(d.streams, 'streams');
-      if (err) return err;
-      const s = d.streams[0];
-      if (!s.name || s.name === '555') return `stream.name 应为影片名，实际 ${s.name}`;
-      if (!s.title) return '缺 title（线路名）';
-      const urlErr = assertUrl(s.url, 'url');
-      if (urlErr) return urlErr;
-      return null;
-    },
-  });
-
-  // 555 剧集 stream（多源）
-  await testEndpoint({
-    name: 'Stream · 555 剧集 S1E1（多源）',
-    path: `/stream/series/${encodeURIComponent(seriesId + ':1:1')}.json`,
-    category: '功能 · 555',
-    skipOnFail: !seriesId,
-    validate: (d) => {
-      const err = assertArray(d.streams, 'streams') || assertNonEmpty(d.streams, 'streams');
-      if (err) return err;
-      // 至少一个 stream 应有 title（线路名）
-      if (!d.streams.some(s => s.title)) return '缺线路名 title';
       return null;
     },
   });
@@ -1039,16 +835,6 @@ async function testDebug() {
     },
   });
 
-  await testEndpoint({
-    name: 'Debug · 555 状态',
-    path: '/debug/555',
-    category: '健康检查 · 555',
-    validate: (d) => {
-      if (!d.currentDomain && !d.defaultDomain) return '缺域名';
-      if (typeof d.currentDomain !== 'string') return 'currentDomain 非字符串';
-      return null;
-    },
-  });
 }
 
 // ==========================================
@@ -1068,11 +854,11 @@ async function testCacheEffect() {
   }
 
   separator('💾 缓存效果测试');
-  const path = '/catalog/movie/555-movie.json';
+  const path = '/catalog/movie/jinpai-movie.json';
 
   info('第 1 次请求...');
   const r1 = await testEndpoint({
-    name: '缓存 · 555 Catalog 第 1 次',
+    name: '缓存 · jpyy Catalog 第 1 次',
     path, category: '缓存',
     validate: (d) => assertArray(d.metas, 'metas'),
   });
@@ -1081,7 +867,7 @@ async function testCacheEffect() {
 
   info('第 2 次请求...');
   const r2 = await testEndpoint({
-    name: '缓存 · 555 Catalog 第 2 次',
+    name: '缓存 · jpyy Catalog 第 2 次',
     path, category: '缓存',
     validate: (d) => assertArray(d.metas, 'metas'),
   });
@@ -1131,13 +917,48 @@ function printSummary() {
 }
 
 
+async function testRemovedEntrypoints() {
+  separator('🧹 已移除入口校验');
+
+  stats.total++;
+  try {
+    const r = await request('/debug/555', { timeout: 5000 });
+    if (r.status === 404) pass('/debug/555 已移除（HTTP 404）');
+    else fail(`/debug/555 仍可访问（HTTP ${r.status}）`);
+  } catch (e) {
+    fail(`/debug/555 校验失败: ${e.message}`);
+  }
+
+  await testEndpoint({
+    name: 'Catalog · 旧 555 目录 ID 无内容',
+    path: '/catalog/movie/555-movie.json',
+    category: '移除校验',
+    validate: (d) => {
+      if (!Array.isArray(d.metas)) return 'metas 非数组';
+      if (d.metas.length !== 0) return `不应返回 555 内容，实际 ${d.metas.length} 条`;
+      return null;
+    },
+  });
+
+  await testEndpoint({
+    name: 'Meta · dy555 前缀不再识别',
+    path: '/meta/movie/dy555_NOT_EXIST.json',
+    category: '移除校验',
+    validate: (d) => {
+      if (d.meta !== null) return '旧 555 ID 应返回 meta=null';
+      return null;
+    },
+  });
+}
+
+
 async function testEmptyNotCached() {
   separator('🛡️ 空结果缓存保护');
 
-  // 用 555 一个不存在的 vodId，触发回源失败
+  // 用一个不存在的 vodId，触发回源失败
   await testEndpoint({
-    name: '空结果 · 555 无效 id 不写缓存',
-    path: '/meta/movie/dy555_NOT_EXIST.json',
+    name: '空结果 · jpyy 无效 id 不写缓存',
+    path: '/meta/movie/jp_NOT_EXIST.json',
     category: '防护',
     validate: (d) => {
       // meta 应为 null，但不能导致后续请求全部空
@@ -1146,7 +967,7 @@ async function testEmptyNotCached() {
   });
 
   // 紧接着请求正常资源，验证没被污染
-  const r = await request('/catalog/movie/555-movie.json');
+  const r = await request('/catalog/movie/jinpai-movie.json');
   if (r.ok) {
     const d = await r.json();
     if (d.metas?.length > 0) {
@@ -1185,7 +1006,7 @@ async function testRedisCooldownRecovery() {
 
 async function main() {
   console.clear();
-  separator('🎬 金牌影视 + 555 · Stremio Addon 完整 E2E 冒烟测试');
+  separator('🎬 金牌影视 · Stremio Addon 完整 E2E 冒烟测试');
   console.log(`${C.bold}目标：${C.reset}${C.cyan}${BASE_URL}${C.reset}`);
   console.log(`${C.bold}超时：${C.reset}${TIMEOUT}ms`);
   console.log(`${C.bold}环境：${C.reset}${IS_LOCAL ? '本地（跳过 CDN）' : '线上'}`);
@@ -1208,14 +1029,14 @@ async function main() {
 
   await testManifests();
   await testJpyyCatalog();
-  await test555Catalog();
   await testJpyyMeta();
-  await test555MetaStream();
   await testJpyyStream();
+  await testRemovedEntrypoints();
   await testSearch();
   await testHeaders();
   await testBoundaries();
   await testDebug();
+  await testEmptyNotCached();
   await testCacheEffect();
 
   printSummary();

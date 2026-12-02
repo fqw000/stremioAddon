@@ -20,8 +20,6 @@ import { resolveImdbToVod } from './imdb-resolver.js';
 import { searchTmdbByTitle, fetchSeasonThumbnails } from './tmdb.js';
 import { probeAndUpdate, getDomainStatus, clearDomainCache } from './domain-resolver.js';
 import { getCache, setCache } from './cache.js';
-import { fetchCatalog555, fetchDetail555, fetchEpisodes555, fetchStream555 } from './adapter-555.js';
-import { mergeEpisodesFromSources } from './adapter-555.js';
 
 // ==========================================
 // TMDB 缓存（改为 Redis）
@@ -120,11 +118,8 @@ export async function handleRequest(request, env, ctx) {
     const enabledCategories = CONFIG.ENABLED_CATEGORIES || ['movie', 'series', 'variety', 'anime', 'short'];
     const enableStream = CONFIG.ENABLE_STREAM !== false;
     const enableJpyy = CONFIG.ENABLE_JPYY !== false;
-    const enable555 = CONFIG.ENABLE_555 !== false;
-    const categories555 = CONFIG.ENABLED_555_CATEGORIES
-      || ['movie', 'series', 'anime', 'variety', 'short', 'sports', 'new'];
 
-    // 只在 jpyy 启用时后台探测域名（555 域名是硬编码+用户配置，无需探测）
+    // 后台探测 jpyy 域名
     if (enableJpyy) {
       probeAndUpdate().catch(err => {
         console.warn(`[Domain] 后台探测失败: ${err.message}`);
@@ -134,12 +129,9 @@ export async function handleRequest(request, env, ctx) {
     const manifest = generateManifest(enabledCategories, {
       enableStream,
       enableJpyy,
-      enable555,
-      categories555,
     });
 
-    console.log(`[Manifest] 📋 jpyy: ${enableJpyy ? '启用' : '禁用'}, 555: ${enable555 ? '启用' : '禁用'}`);
-    console.log(`[Manifest] 📋 555 分类: [${categories555.join(', ')}]`);
+    console.log(`[Manifest] 📋 jpyy: ${enableJpyy ? '启用' : '禁用'}`);
     console.log(`[Manifest] 📋 目录数: ${manifest.catalogs.length}`);
     console.log(`[Manifest] 📋 Stream 功能: ${enableStream ? '启用' : '禁用'}`);
     return jsonResponse(manifest, 0);
@@ -178,10 +170,9 @@ export async function handleRequest(request, env, ctx) {
 
     console.log(`[Worker] 📦 Catalog extras: ${JSON.stringify(extras)}`);
 
-    if (extras.search && !catalogId.startsWith('555-')) {
+    if (extras.search) {
       return await handleSearchInCatalog(catalogType, catalogId, extras.search, extras.skip);
     }
-
 
     const skip = extras.skip ? parseInt(extras.skip, 10) : 0;
     return await handleCatalog(catalogId, skip);
@@ -229,19 +220,6 @@ export async function handleRequest(request, env, ctx) {
     const { getCacheStats } = await import('./cache.js');
     return jsonResponse(getCacheStats());
   }
-  // ===== 8. Debug 555 =====
-  if (pathname === '/debug/555') {
-    const action = url.searchParams.get('action');
-
-    if (action === 'clear') {
-      const { clearCookieCache } = await import('./challenge-555.js');
-      await clearCookieCache();
-      return jsonResponse({ message: '555 cookie cache cleared' });
-    }
-
-    const { get555Status } = await import('./adapter-555.js');
-    return jsonResponse(get555Status());
-  }
 
   console.log(`[Worker] ❌ 404: ${pathname}`);
   return new Response('Not Found', { status: 404 });
@@ -254,20 +232,6 @@ export async function handleRequest(request, env, ctx) {
 function parseId(rawEncodedId) {
   const rawId = decodeURIComponent(rawEncodedId);
 
-  // ===== 555 源：dy555{vodId} 或 dy555{vodId}:{season}:{episode} =====
-  // 注意：前缀不能包含冒号，否则 Stremio 客户端会把内部冒号误解析为 season/episode 分隔符
-  if (rawId.startsWith('dy555')) {
-    const rest = rawId.slice(5);
-    const parts = rest.split(':');
-    const vodId = parts[0];
-    const season = parts[1] !== undefined ? (parseInt(parts[1], 10) || 1) : 1;
-    const episode = parts[2] !== undefined ? (parseInt(parts[2], 10) || 1) : 1;
-    const hasSeasonEpisode = parts.length >= 3;
-
-    return { source: '555', vodId, season, episode, hasSeasonEpisode, rawId };
-  }
-
-  // ===== 原有逻辑 =====
   let baseId = rawId;
   let season = 1;
   let episode = 1;
@@ -356,12 +320,6 @@ async function handleSearchInCatalog(type, catalogId, query, skipStr) {
 async function handleCatalog(catalogId, skip = 0) {
   console.log(`[Catalog] 📂 catalogId=${catalogId}, skip=${skip}`);
 
-  // ===== 555 源 =====
-  if (catalogId.startsWith('555-')) {
-    return await handleCatalog555(catalogId, skip);
-  }
-
-  // ===== jpyy 源（原逻辑）=====
   const items = await fetchCatalog(catalogId, skip);
   const isMovieCatalog = catalogId === 'jinpai-movie';
 
@@ -384,32 +342,6 @@ async function handleCatalog(catalogId, skip = 0) {
   return jsonResponse({ metas }, 300);
 }
 
-/**
- * 555 catalog 处理
- * 
- * 完全按 catalog 定义走：
- *   - 555-movie → movie，id='555:{vodId}'
- *   - 其他       → series，id='555:{vodId}:1:1'
- */
-async function handleCatalog555(catalogId, skip) {
-  const items = await fetchCatalog555(catalogId, skip);
-  const isMovie = catalogId === '555-movie';
-
-  const metas = items.map(item => {
-    const id = isMovie ? `dy555${item.vodId}` : `dy555${item.vodId}:1:1`;
-    return {
-      id,
-      type: isMovie ? 'movie' : 'series',
-      name: item.vodName,
-      poster: item.vodPic || '',
-      description: item.vodRemarks || '',
-    };
-  });
-
-  console.log(`[Catalog 555] ✅ ${catalogId}: ${metas.length} metas (skip=${skip})`);
-  return jsonResponse({ metas }, 300);
-}
-
 // ==========================================
 // Meta 处理
 // ==========================================
@@ -418,11 +350,6 @@ async function handleCatalog555(catalogId, skip) {
 async function handleMeta(routeType, rawEncodedId) {
   const parsed = parseId(rawEncodedId);
   console.log(`[Meta] 🔍 source=${parsed.source}, rawId=${parsed.rawId}`);
-
-  // ===== 555 源 =====
-  if (parsed.source === '555') {
-    return await handleMeta555(routeType, parsed);
-  }
 
   // ===== IMDb → vodId =====
   let resolvedMeta = null;
@@ -538,80 +465,6 @@ async function handleMeta(routeType, rawEncodedId) {
 }
 
 
-/**
- * 555 meta 处理
- *
- * 关键差异：
- *   - 555 无季概念，season 固定为 1
- *   - meta.id 是影片级（dy555{vodId}）
- *   - videos[].id 是集级（dy555{vodId}:1:{ep}）
- *   - 源信息按集聚合，meta 只展示集数，不展示源
- */
-async function handleMeta555(routeType, parsed) {
-  const detail = await fetchDetail555(parsed.vodId);
-  if (!detail) {
-    console.warn(`[Meta 555] ❌ detail 为空: ${parsed.vodId}`);
-    return jsonResponse({ meta: null });
-  }
-
-  const metaId = `dy555${parsed.vodId}`;
-  const isSeries = routeType === 'series';
-
-  const meta = {
-    id: metaId,
-    type: routeType,
-    name: detail.vodName,
-    description: detail.vodContent || detail.vodRemarks || '暂无描述',
-    poster: detail.vodPic || '',
-    background: detail.vodPic || '',
-    year: detail.vodYear ? String(detail.vodYear) : '',
-    director: detail.vodDirector
-      ? detail.vodDirector.split(/[,，]/).map(d => d.trim()).filter(Boolean)
-      : [],
-    cast: detail.vodActor
-      ? detail.vodActor.split(/[,，]/).map(a => a.trim()).filter(Boolean).slice(0, 10)
-      : [],
-    genres: detail.vodClass
-      ? detail.vodClass.split(/[,，]/).map(g => g.trim()).filter(Boolean)
-      : [],
-    releaseInfo: detail.vodYear ? String(detail.vodYear) : '',
-  };
-
-  // ===== 电影：单集 =====
-  if (!isSeries) {
-    meta.videos = [{
-      id: metaId,
-      title: detail.vodName,
-      thumbnail: detail.vodPic || '',
-    }];
-    console.log(`[Meta 555] ✅ Built movie: "${meta.name}"`);
-    return jsonResponse({ meta }, 600);
-  }
-
-  // ===== 剧集：从 detail.sources 中合并出集数 =====
-  // 这里不需要多源信息，只要知道有多少集、每集的 nid 即可
-  // 为了保持 meta.videos 的 id 格式，我们从第一个源里取集列表
-  const merged = mergeEpisodesFromSources(detail.sources || []);
-  const fallbackThumbnail = detail.vodPic || '';
-  if (merged.length > 0) {
-    meta.videos = merged.map((ep, index) => ({
-      id: `dy555${parsed.vodId}:1:${index + 1}`,
-      season: 1,
-      episode: index + 1,
-      title: ep.name || `第${index + 1}集`,
-      thumbnail: fallbackThumbnail,
-      released: new Date().toISOString(),
-    }));
-  } else {
-    meta.videos = [];
-  }
-  console.log(`[Meta 555] 📺 合并 ${detail.sources.length} 个源 → ${meta.videos.length} 集`);
-
-  console.log(`[Meta 555] ✅ Built series: "${meta.name}", videos=${meta.videos.length}`);
-  return jsonResponse({ meta }, 600);
-}
-
-
 // ==========================================
 // Stream 处理（改用 fetchEpisodes）
 // ==========================================
@@ -620,12 +473,7 @@ async function handleStream(routeType, rawEncodedId) {
   const parsed = parseId(rawEncodedId);
   console.log(`[Stream] 🔍 source=${parsed.source}, rawId=${parsed.rawId}`);
 
-  // ===== 555 源（不受 stream 开关控制，addon 始终提供）=====
-  if (parsed.source === '555') {
-    return await handleStream555(routeType, parsed);
-  }
-
-  // ===== jpyy 源：受 stream 开关控制 =====
+  // ===== 受 stream 开关控制 =====
   if (CONFIG.ENABLE_STREAM === false) {
     console.log(`[Stream] ⚠️ jpyy Stream 已禁用（用户配置），返回空 streams`);
     return jsonResponse({ streams: [] });
@@ -739,125 +587,6 @@ async function handleStream(routeType, rawEncodedId) {
 }
 
 
-/**
- * 555 stream 处理（多源版）
- *
- * 逻辑：
- *   1. fetchEpisodes555 拿到按集合并的剧集列表
- *   2. 找到目标集，拿到该集的所有源
- *   3. 为每个源分别调用 fetchStream555，拿到真实 URL
- *   4. 每个源生成一个 Stremio stream，name 用影片名称
- *
- * stream 字段：
- *   - name:   影片名称（用户可见）
- *   - title:  源名称（如"线路1"、"量子资源"）
- *   - url:    真实播放地址
- *   - type:   'hls'（如果是 .m3u8）
- */
-async function handleStream555(routeType, parsed) {
-  const { vodId, episode } = parsed;
-  console.log(`[555 Stream] 🔍 vodId=${vodId}, episode=${episode}`);
-
-  // ===== 1. 获取详情（拿影片名称）=====
-  const detail = await fetchDetail555(vodId);
-  const movieName = detail?.vodName || `555-${vodId}`;
-
-  // ===== 计算完整 ID 和格式化显示名称 =====
-  const fullId = `dy555${vodId}`;
-  const displayName = formatStreamName(
-    movieName,
-    fullId,
-    routeType,
-    parsed.season,
-    parsed.episode
-  );
-
-  // ===== 2. 获取合并后的剧集列表 =====
-  const episodes = await fetchEpisodes555(vodId);
-  if (!episodes || episodes.length === 0) {
-    console.log(`[555 Stream] ❌ No episodes for ${vodId}`);
-    return jsonResponse({ streams: [] });
-  }
-
-  // ===== 3. 找目标集 =====
-  let targetEp = null;
-  if (routeType === 'movie') {
-    targetEp = episodes[0];
-  } else {
-    targetEp = episodes.find(ep => {
-      const m = String(ep.name).match(/(\d+)/);
-      return m && parseInt(m[1], 10) === episode;
-    });
-    if (!targetEp && episode <= episodes.length) {
-      targetEp = episodes[episode - 1];
-      console.log(`[555 Stream] ⚠️ 数字匹配失败，按索引取第 ${episode} 项`);
-    }
-    if (!targetEp) {
-      targetEp = episodes[0];
-      console.log(`[555 Stream] ⚠️ 使用第一集: ${targetEp.name}`);
-    }
-  }
-
-  if (!targetEp) {
-    targetEp = episodes[0];
-    console.log(`[555 Stream] ⚠️ 使用第一集: ${targetEp.name}`);
-  }
-
-  console.log(
-    `[555 Stream] 🎯 Target: name="${targetEp.name}", sources=${targetEp.sources.length}`
-  );
-
-  // ===== 4. 分批并行获取流（★ 每个 sid 只调 1 次）=====
-  const BATCH = 2;
-  const allStreams = [];
-
-  for (let i = 0; i < targetEp.sources.length; i += BATCH) {
-    const batch = targetEp.sources.slice(i, i + BATCH);
-    const results = await Promise.all(
-      batch.map(async src => {
-        try {
-          return { src, urls: await fetchStream555(vodId, src.sid, src.nid) };
-        } catch (err) {
-          console.warn(`[555 Stream] ⚠️ 源 ${src.sid} (${src.sourceName}) 失败: ${err.message}`);
-          return { src, urls: [] };
-        }
-      })
-    );
-
-    // ===== 5. 按源顺序组装 + 过滤 IP =====
-    for (const { src, urls } of results) {
-      for (const s of urls) {
-        if (CONFIG.ENABLE_BAN_IP && isIpUrl(s.url)) {
-          console.log(`[555 Stream] 🚫 过滤 IP 链接: ${s.url}`);
-          continue;
-        }
-        const isHls = s.url.includes('.m3u8');
-        allStreams.push({
-          name: displayName,
-          title: src.sourceName || `线路${src.sid}`,
-          url: s.url,
-          behaviorHints: {
-            notWebReady: false,
-            bingeGroup: `555-${vodId}-${src.sid}`,
-          },
-          ...(isHls && { type: 'hls' }),
-        });
-      }
-    }
-  }
-
-  // ===== 6. 判空返回（★ 必须有）=====
-  if (allStreams.length === 0) {
-    console.log(`[555 Stream] ⚠️ 所有源都失败`);
-    return jsonResponse({ streams: [] });
-  }
-
-  console.log(
-    `[555 Stream] ✅ Returning ${allStreams.length} streams（来自 ${targetEp.sources.length} 个源）`
-  );
-  return jsonResponse({ streams: allStreams }, 60);   // ★★★ 最关键的一行 ★★★
-}
-
   // ==========================================
   // Search 处理（兼容独立接口）
   // ==========================================
@@ -927,7 +656,7 @@ async function handleStream555(routeType, parsed) {
    *   剧集：{影片名称} [ {完整ID} · S{SS}E{EE} ]
    *
    * 说明：
-   *   - 完整 ID 是用户请求时的原始 ID（tt/jp/dy555 前缀）
+   *   - 完整 ID 是用户请求时的原始 ID（tt/jp 前缀）
    *   - movie 类型不加 S/E 信息（单集场景）
    *   - series 类型 S/E 补零到两位
    *

@@ -59,28 +59,7 @@
         </span>
       </div>
 
-      <!-- 影视源开关 -->
-      <div class="form-group">
-        <label>
-          启用的影视源
-          <span class="optional">可选</span>
-        </label>
-        <div class="checkbox-grid">
-          <label class="checkbox-item">
-            <input type="checkbox" class="source-cb" value="jpyy" checked />
-            <span>🎬 金牌影视 (jpyy)</span>
-          </label>
-          <label class="checkbox-item">
-            <input type="checkbox" class="source-cb" value="555" checked />
-            <span>🎥 555 电影</span>
-          </label>
-        </div>
-        <span class="form-hint">
-          至少选择一个源。取消勾选后，该源的目录与配置将不生效
-        </span>
-      </div>
-
-      <!-- ============ jpyy 专属配置 ============ -->
+      <!-- ============ jpyy 配置 ============ -->
       <div id="jpyySection" class="source-section">
         <div class="source-section-title">
           <span class="icon">🎬</span> 金牌影视 (jpyy) 配置
@@ -177,7 +156,7 @@
             <input type="checkbox" id="enableStream" checked />
             <span class="checkbox-text">
               <strong>启用 jpyy 的 Stream 功能</strong>
-              <small>仅控制 jpyy 的 stream。关闭后，jpyy 不返回播放地址（适合流地址绑定 IP 导致无法播放的场景，改用 jpyy provider 本地获取）。<b>555 的 stream 不受此开关影响。</b></small>
+              <small>关闭后，jpyy 不返回播放地址（适合流地址绑定 IP 导致无法播放的场景，改用 jpyy provider 本地获取）。</small>
             </span>
           </label>
         </div>
@@ -194,72 +173,6 @@
       </div>
       
       
-      </div>
-
-      <!-- ============ 555 专属配置 ============ -->
-      <div id="section555" class="source-section">
-        <div class="source-section-title">
-          <span class="icon">🎥</span> 555 电影配置
-        </div>
-
-        <!-- 555 域名 -->
-        <div class="form-group">
-          <label for="domain555">
-            555 资源站域名
-            <span class="optional">可选</span>
-          </label>
-          <input
-            type="text"
-            id="domain555"
-            placeholder="www.555zxdy.cc"
-            spellcheck="false"
-            autocomplete="off"
-          />
-          <span class="form-hint">
-            站点域名变更时可修改，留空使用默认 <code>www.555zxdy.cc</code>
-          </span>
-        </div>
-
-        <!-- 555 分类 -->
-        <div class="form-group">
-          <label>
-            555 支持的类型
-            <span class="optional">可选</span>
-          </label>
-          <div class="checkbox-grid">
-            <label class="checkbox-item">
-              <input type="checkbox" class="cat555-cb" value="movie" checked />
-              <span>🎬 电影</span>
-            </label>
-            <label class="checkbox-item">
-              <input type="checkbox" class="cat555-cb" value="series" checked />
-              <span>📺 剧集</span>
-            </label>
-            <label class="checkbox-item">
-              <input type="checkbox" class="cat555-cb" value="anime" checked />
-              <span>🎨 动漫</span>
-            </label>
-            <label class="checkbox-item">
-              <input type="checkbox" class="cat555-cb" value="variety" checked />
-              <span>🎤 综艺</span>
-            </label>
-            <label class="checkbox-item">
-              <input type="checkbox" class="cat555-cb" value="short" checked />
-              <span>📱 短剧</span>
-            </label>
-            <label class="checkbox-item">
-              <input type="checkbox" class="cat555-cb" value="sports" checked />
-              <span>⚽ 体育</span>
-            </label>
-            <label class="checkbox-item">
-              <input type="checkbox" class="cat555-cb" value="new" checked />
-              <span>🆕 今日更新</span>
-            </label>
-          </div>
-          <span class="form-hint">
-            只显示勾选的分类，555 不支持搜索，只能通过目录浏览
-          </span>
-        </div>
       </div>
 
     </section>
@@ -314,7 +227,7 @@
     <footer>
       <p>MIT License · Made with ❤️ for Stremio Community</p>
          <p >  wangqifei.eu.org </p>
-      <p><img id="visitorBadge" style="width: auto; vertical-align: middle; cursor: pointer" src="https://visitor-badge.laobi.icu/badge?page_id=jpyy555StremioAddon;left_text=Visitors" alt="Visitors" title="访客统计"></p>
+      <p><img id="visitorBadge" style="width: auto; vertical-align: middle; cursor: pointer" src="https://visitor-badge.laobi.icu/badge?page_id=jpyyStremioAddon;left_text=Visitors" alt="Visitors" title="访客统计"></p>
     </footer>
 
   </div>

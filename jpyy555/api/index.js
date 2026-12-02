@@ -162,7 +162,7 @@ export default async function vercelHandler(request, env, ctx) {
   } catch (e) {}
   setLogLevel(cfgDebug ? 'debug' : (env.LOG_LEVEL || 'info'));
   initLogStore(env, {
-    prefix: env.APP_PREFIX || 'jpyy555',
+    prefix: env.APP_PREFIX || 'jpyy',
     scope,
     debugUser: cfgDebug,
     cfgTag: safeCfgTag(cfgParam),
