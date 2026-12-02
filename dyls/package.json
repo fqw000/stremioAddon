@@ -1,0 +1,14 @@
+{
+  "name": "dyls-stremio-addon",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "电影猎手 Dyls Stremio Addon - 站内ID/IMDb ttid 兼容, 官方源优先",
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
