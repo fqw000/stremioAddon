@@ -8,6 +8,18 @@
  */
 
 /**
+ * 规范化 TMDB 代理输入
+ * 接受 "host"、"https://host"、"https://host/" 三种形式，统一返回 host（不含协议与路径）
+ */
+function normalizeProxy(value) {
+  if (typeof value !== 'string') return null;
+  let host = value.trim();
+  if (!host) return null;
+  host = host.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  return host || null;
+}
+
+/**
  * 获取用户配置
  * 
  * @returns {Object}
@@ -72,6 +84,7 @@ function buildConfig() {
     // ===== API 密钥 =====
     API_KEY: 'cb808529bae6b6be45ecfab29a4889bc',
     TMDB_API_KEY: user.tk || 'e5c3c7269a147fee368c3649ddd98875',
+    TMDB_PROXY: normalizeProxy(user.tmdbProxy) || 'tmdb.demojameson.de5.net',
     DEVICE_ID: getUUID(),  // 动态生成（每实例独立）
     // DEVICE_ID: '63ffad23-a598-4f96-85d7-7bf5f3e4a0a2',  // 固定值
 
@@ -86,7 +99,7 @@ function buildConfig() {
 
     // ===== 网络配置 =====
     USER_AGENT: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-    REQUEST_TIMEOUT: 50000,
+    REQUEST_TIMEOUT: 10000,
     RETRY_COUNT: 1,
     RETRY_DELAY: 300,
 

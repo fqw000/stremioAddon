@@ -19,6 +19,7 @@
 
     const DEFAULTS = {
         baseDomain: '0996zp.com',
+        tmdbProxy: 'tmdb.demojameson.de5.net',
         enableImdb: true,
         enableStream: true,
         enableBanIp: true,
@@ -37,6 +38,7 @@
     const el = {
         baseDomain: $('baseDomain'),
         tmdbApiKey: $('tmdbApiKey'),
+        tmdbProxy: $('tmdbProxy'),
         enableImdb: $('enableImdb'),
         enableStream: $('enableStream'),
         enableBanIp: $('enableBanIp'),
@@ -93,6 +95,11 @@
         const tk = el.tmdbApiKey.value.trim();
         if (tk) {
             config.tk = tk;
+        }
+
+        const tp = el.tmdbProxy.value.trim();
+        if (tp && tp !== DEFAULTS.tmdbProxy) {
+            config.tmdbProxy = tp;
         }
 
         const checkedJpyyCats = Array.from(
@@ -250,6 +257,7 @@
         el.baseDomain.value = '';
         el.tmdbApiKey.value = '';
         el.tmdbApiKey.type = 'password';
+        el.tmdbProxy.value = '';
         el.enableImdb.checked = DEFAULTS.enableImdb;
         el.enableStream.checked = DEFAULTS.enableStream;
         el.enableBanIp.checked = DEFAULTS.enableBanIp;
@@ -336,7 +344,7 @@
     }
 
     // ===== 输入变化时自动更新（如果结果卡片已显示）=====
-    [el.baseDomain, el.tmdbApiKey, el.enableImdb, el.enableStream, el.enableBanIp]
+    [el.baseDomain, el.tmdbApiKey, el.tmdbProxy, el.enableImdb, el.enableStream, el.enableBanIp]
         .filter(Boolean)
         .forEach((input) => {
             input.addEventListener('change', () => {
@@ -356,7 +364,7 @@
     });
 
     // ===== 回车键快捷生成 =====
-    [el.baseDomain, el.tmdbApiKey].filter(Boolean).forEach((input) => {
+    [el.baseDomain, el.tmdbApiKey, el.tmdbProxy].filter(Boolean).forEach((input) => {
         input.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
                 generate();
@@ -381,6 +389,7 @@
 
                 if (config.bd) el.baseDomain.value = config.bd;
                 if (config.tk) el.tmdbApiKey.value = config.tk;
+                if (config.tmdbProxy) el.tmdbProxy.value = config.tmdbProxy;
                 if (config.imdb === false) el.enableImdb.checked = false;
                 if (config.stream === false) el.enableStream.checked = false;
                 if (config.banIp === false) el.enableBanIp.checked = false;

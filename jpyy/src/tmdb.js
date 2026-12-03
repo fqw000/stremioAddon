@@ -10,6 +10,22 @@
 import { CONFIG } from './config.js';
 
 // ==========================================
+// 带超时的请求封装（TMDB / Cinemeta 均为外部代理）
+// ==========================================
+
+const EXTERNAL_TIMEOUT = 8000;
+
+async function externalFetch(url, options = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), EXTERNAL_TIMEOUT);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ==========================================
 // TMDB API
 // ==========================================
 
@@ -30,10 +46,10 @@ export async function fetchFromTMDB(imdbId, type) {
 
   try {
     // Step 1: 通过 IMDb ID 查找 TMDB 数据
-    const findUrl = `https://tmdb.demojameson.de5.net/3/find/${imdbId}?api_key=${CONFIG.TMDB_API_KEY}&external_source=imdb_id&language=zh-CN`;
+    const findUrl = `https://${CONFIG.TMDB_PROXY}/3/find/${imdbId}?api_key=${CONFIG.TMDB_API_KEY}&external_source=imdb_id&language=zh-CN`;
     console.log(`[TMDB] 🌐 Find URL: ${findUrl.slice(0, 80)}...`);
 
-    const findResp = await fetch(findUrl);
+    const findResp = await externalFetch(findUrl);
     if (!findResp.ok) {
       console.error(`[TMDB] ❌ Find failed: HTTP ${findResp.status}`);
       return null;
@@ -69,8 +85,8 @@ export async function fetchFromTMDB(imdbId, type) {
     console.log(`[TMDB] ✅ Found: tmdbId=${tmdbId}, title="${result.title || result.name}"`);
 
     // Step 2: 获取详细信息（季数 + 演员）
-    const detailUrl = `https://tmdb.demojameson.de5.net/3/${mediaType}/${tmdbId}?api_key=${CONFIG.TMDB_API_KEY}&language=zh-CN&append_to_response=credits`;
-    const detailResp = await fetch(detailUrl);
+    const detailUrl = `https://${CONFIG.TMDB_PROXY}/3/${mediaType}/${tmdbId}?api_key=${CONFIG.TMDB_API_KEY}&language=zh-CN&append_to_response=credits`;
+    const detailResp = await externalFetch(detailUrl);
     const detailData = detailResp.ok ? await detailResp.json() : null;
 
     // 提取主要演员（前 15 位，用于匹配打分）
@@ -141,12 +157,12 @@ export async function fetchFromCinemeta(imdbId, type) {
       let url = `${host}/${type}/${imdbId}.json`;
       console.log(`[Cinemeta] 🌐 Trying: ${url}`);
 
-      let resp = await fetch(url);
+      let resp = await externalFetch(url);
       if (!resp.ok) {
         const fallbackType = type === 'movie' ? 'series' : 'movie';
         const fallbackUrl = `${host}/${fallbackType}/${imdbId}.json`;
         console.log(`[Cinemeta] 🔄 Fallback: ${fallbackUrl}`);
-        const fallbackResp = await fetch(fallbackUrl);
+        const fallbackResp = await externalFetch(fallbackUrl);
         if (fallbackResp.ok) {
           resp = fallbackResp;
           effectiveType = fallbackType;
@@ -264,9 +280,9 @@ export async function searchTmdbByTitle(title, year = null) {
 
   try {
     const encoded = encodeURIComponent(title);
-    const url = `https://tmdb.demojameson.de5.net/3/search/tv?query=${encoded}&api_key=${CONFIG.TMDB_API_KEY}&language=zh-CN${year ? `&first_air_date_year=${year}` : ''}`;
+    const url = `https://${CONFIG.TMDB_PROXY}/3/search/tv?query=${encoded}&api_key=${CONFIG.TMDB_API_KEY}&language=zh-CN${year ? `&first_air_date_year=${year}` : ''}`;
 
-    const resp = await fetch(url);
+    const resp = await externalFetch(url);
     if (!resp.ok) {
       console.error(`[TMDB] ❌ Search HTTP ${resp.status}`);
       return null;
@@ -315,8 +331,8 @@ export async function fetchSeasonThumbnails(tmdbId, season) {
   console.log(`[TMDB] 🖼️ Fetching season ${season} thumbnails: tmdbId=${tmdbId}`);
 
   try {
-    const url = `https://tmdb.demojameson.de5.net/3/tv/${tmdbId}/season/${season}?api_key=${CONFIG.TMDB_API_KEY}&language=zh-CN`;
-    const resp = await fetch(url);
+    const url = `https://${CONFIG.TMDB_PROXY}/3/tv/${tmdbId}/season/${season}?api_key=${CONFIG.TMDB_API_KEY}&language=zh-CN`;
+    const resp = await externalFetch(url);
     if (!resp.ok) {
       console.error(`[TMDB] ❌ Season HTTP ${resp.status}`);
       return {};
@@ -363,10 +379,10 @@ export async function fetchAlternativeTitles(tmdbId, type) {
   console.log(`[TMDB Alt] 🔍 Fetching alternative titles: tmdbId=${tmdbId}, type=${type}`);
 
   const mediaType = type === 'movie' ? 'movie' : 'tv';
-  const url = `https://tmdb.demojameson.de5.net/3/${mediaType}/${tmdbId}/alternative_titles?api_key=${CONFIG.TMDB_API_KEY}`;
+  const url = `https://${CONFIG.TMDB_PROXY}/3/${mediaType}/${tmdbId}/alternative_titles?api_key=${CONFIG.TMDB_API_KEY}`;
 
   try {
-    const resp = await fetch(url);
+    const resp = await externalFetch(url);
     if (!resp.ok) {
       console.warn(`[TMDB Alt] HTTP ${resp.status}`);
       return [];

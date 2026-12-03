@@ -106,6 +106,26 @@
           </span>
         </div>
 
+        <!-- TMDB 代理 -->
+        <div class="form-group">
+          <label for="tmdbProxy">
+            TMDB 代理域名
+            <span class="optional">可选</span>
+          </label>
+          <input
+            type="text"
+            id="tmdbProxy"
+            placeholder="tmdb.demojameson.de5.net"
+            spellcheck="false"
+            autocomplete="off"
+          />
+          <span class="form-hint">
+            IMDb 解析与剧集缩略图通过此代理访问 TMDB。留空使用默认
+            <code>tmdb.demojameson.de5.net</code>；可填域名或完整 URL（如
+            <code>https://api.example.com</code>）。更换代理前请确认其兼容 TMDB v3 API
+          </span>
+        </div>
+
         <!-- jpyy 支持类型 -->
         <div class="form-group">
           <label>

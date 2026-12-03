@@ -206,7 +206,7 @@ export async function getCache(key) {
 }
 
 export async function setCache(key, data, ttlSeconds = 3600) {
-  // ===== L1: 内存 =====
+  // ===== L1: 内存（同步写入，保证同实例立即命中）=====
   memCache.set(key, {
     data,
     expireAt: Date.now() + Math.min(ttlSeconds, L1_TTL) * 1000,
@@ -217,16 +217,23 @@ export async function setCache(key, data, ttlSeconds = 3600) {
     memCache.delete(firstKey);
   }
 
-  // ===== L2: Redis =====
+  // ===== L2: Redis（fire-and-forget，不阻塞响应）=====
+  // 写缓存属于 best-effort：失败只会导致下次多一次回源，不影响正确性。
+  // L1 已同步写入，同实例后续请求仍可立即命中，因此无需等待 Redis 往返。
   if (REDIS_ENABLED && !isRedisInCooldown()) {
-    const beforeCooldown = isRedisInCooldown();
-    const result = await redisCommand('SET', key, JSON.stringify(data), 'EX', ttlSeconds);
-
-    if ((beforeCooldown || isRedisInCooldown()) && result === null) {
-      console.log(`[Cache] ⏸️ L2 SKIP (冷却): ${key}`);
-    } else {
-      console.log(`[Cache] ✅ L2 WRITE: ${key} (ttl=${ttlSeconds}s)`);
-    }
+    const serialized = JSON.stringify(data);
+    redisCommand('SET', key, serialized, 'EX', ttlSeconds)
+      .then((result) => {
+        if (result === null) {
+          console.log(`[Cache] ⏸️ L2 SKIP (冷却/失败): ${key}`);
+        } else {
+          console.log(`[Cache] ✅ L2 WRITE: ${key} (ttl=${ttlSeconds}s)`);
+        }
+      })
+      .catch((err) => {
+        // redisCommand 内部已捕获异常，这里仅作兜底
+        console.warn(`[Cache] ⚠️ L2 WRITE 异常: ${key} - ${err.message}`);
+      });
   }
 }
 

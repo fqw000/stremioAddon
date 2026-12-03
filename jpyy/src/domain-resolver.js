@@ -12,7 +12,7 @@
  */
 import { CONFIG, DEFAULT_HEADERS } from './config.js';
 import { Hash } from './helper.js';
-import { getCache, setCache } from './cache.js';
+import { getCache, setCache, deleteCache } from './cache.js';
 
 // ==========================================
 // 常量
@@ -172,7 +172,8 @@ export async function probeAndUpdate(logger = null, force = false) {
 
   await setCache(REDIS_LOCK_KEY, { ts: Date.now() }, 60);
 
-  // ===== 2. 检查 Redis 缓存 =====
+  // ★ 获取锁后的所有返回路径都在 finally 中释放锁，避免其他实例白等 5 秒
+  try {
   // ===== 2. 检查 Redis 缓存 =====
   // force=true 时跳过（已确认当前域名失效，缓存不可信）
   if (!force) {
@@ -265,6 +266,14 @@ export async function probeAndUpdate(logger = null, force = false) {
     return currentDomain;
   } finally {
     probing = false;
+  }
+  } finally {
+    // ★ 主动释放锁，让等待中的其他实例立即拿到最新域名
+    try {
+      await deleteCache(REDIS_LOCK_KEY);
+    } catch (err) {
+      console.warn(`[Domain] 释放锁失败: ${err.message}`);
+    }
   }
 }
 

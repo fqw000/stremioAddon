@@ -18,7 +18,7 @@ const RATE_TTL = 60000;    // 限频窗口
 const ALL_SCOPE = '__all__';          // 全量汇总流：所有用户 info+
 const GLOBAL_SCOPE = '__debug_all__'; // debug 汇总流：仅 debug 用户 debug+
 // 允许出现在 cfg 标识里的非敏感字段；rt/at/tk 等凭证一律排除
-const SAFE_CFG_KEYS = ['dbg', 'uid', 'cats', 'feats', 'lang', 'subLang', 'removeIdValidation', 'bd', 'imdb', 'stream', 'banIp'];
+const SAFE_CFG_KEYS = ['dbg', 'uid', 'cats', 'feats', 'lang', 'subLang', 'removeIdValidation', 'bd', 'tmdbProxy', 'imdb', 'stream', 'banIp'];
 
 let globalLevel = 'info';      // 控制台输出级别
 let storeCfg = null;           // { url, token, key, allKey, globalKey, scope, debugUser, cfgTag, uid }
