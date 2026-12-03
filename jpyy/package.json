@@ -1,0 +1,15 @@
+{
+  "name": "JPYYStremio",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "vercel-dev": "vercel dev",
+    "deploy": "vercel --prod"
+  },
+  "devDependencies": {
+    "vercel": "^63.1.2"
+  },
+  "dependencies": {
+    "pinyin-pro": "^3.29.5"
+  }
+}
