@@ -7,6 +7,7 @@ const logger = require('./lib/logger');
 const configLib = require('./lib/config');
 const logPage = require('./lib/log-page');
 const h5e = require('./lib/h5e-decryptor');
+const idmap = require('./lib/idmap');
 const os = require('os');
 
 // 解密代理绝对 URL 的 host 解析（两种运行模式共用）：
@@ -83,7 +84,8 @@ const manifest = {
   description: '央视网纪录片、电视剧、动画片、特别节目，以及 4K 专区（电视剧4K/纪录片4K/科教4K，真实 1080P），按剧集分类，提供多档播放源，支持全库搜索。',
   resources: ['catalog', 'meta', 'stream'],
   types: ['series'],
-  idPrefixes: ['cctv.s.', 'cctv.4k.', 'cctv.e.'],
+  // 'tt'：接受 Cinemeta/其他 addon 广播的 IMDB ID，由 stream handler 解析成 cctvid
+  idPrefixes: ['cctv.s.', 'cctv.4k.', 'cctv.e.', 'tt'],
   behaviorHints: { configurable: true, configurationRequired: false },
   // 非空 config 让 SDK 接受 /<config>/catalog|meta|stream 路径；界面由 /configure 提供
   config: [{ key: 'configure', type: 'text', title: '详细配置请在配置页完成', default: '' }],
@@ -272,13 +274,28 @@ builder.defineStreamHandler(async args => {
   }
 
   try {
+    // IMDB ID（tt\d+）：先经 idmap 解析成 cctv 内部 ID，再走原有链路。
+    // ttid 来自 Cinemeta/其他 addon 的广播，本 addon 只在确认有央视片源时才返回流。
+    let resolvedId = args.id;
+    if (idmap.isTtid(args.id)) {
+      logger.info('STREAM', '步骤 0/4 检测到 ttid，开始 IMDB→cctvid 解析', { logId, ttid: args.id });
+      const mapped = await idmap.resolveTtid(args.id);
+      if (!mapped) {
+        logger.warn('STREAM', '步骤 0/4 ttid 未匹配到 cctv 片源，返回空流', { logId, ttid: args.id });
+        return { streams: [] };
+      }
+      resolvedId = mapped;
+      logger.info('STREAM', '步骤 0/4 ttid 解析完成', { logId, ttid: args.id, cctvId: mapped });
+    }
+
     let episodeUrl, index = null, fallback = false;
-    const ep = decodeVideoId(args.id);
+    const ep = decodeVideoId(resolvedId);
     if (ep) {
       episodeUrl = ep.url;
       index = ep.index;
     } else {
-      const seriesUrl = decodeSeriesId(args.id);
+      // 4K 系列 ID（可能由 ttid 映射而来）与普通系列 ID 一并按系列回退处理
+      const seriesUrl = decodeSeriesId(resolvedId) || decode4KSeriesId(resolvedId);
       if (seriesUrl) {
         logger.warn('STREAM', '步骤 1/4 系列 ID 回退（meta videos=0）', { logId, seriesUrl });
         const meta = await getAlbumMeta(seriesUrl);
