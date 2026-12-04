@@ -83,7 +83,8 @@ const manifest = {
   name: '央视片库',
   description: '央视网纪录片、电视剧、动画片、特别节目，以及 4K 专区（电视剧4K/纪录片4K/科教4K，真实 1080P），按剧集分类，提供多档播放源，支持全库搜索。',
   resources: ['catalog', 'meta', 'stream'],
-  types: ['series'],
+  // movie：让客户端对 IMDB 电影条目也向本 addon 请求 stream（ttid 映射后走 cctv 片源）
+  types: ['series', 'movie'],
   // 'tt'：接受 Cinemeta/其他 addon 广播的 IMDB ID，由 stream handler 解析成 cctvid
   idPrefixes: ['cctv.s.', 'cctv.4k.', 'cctv.e.', 'tt'],
   behaviorHints: { configurable: true, configurationRequired: false },
