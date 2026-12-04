@@ -815,11 +815,28 @@ async function buildQualityStreams(data, { fast = false } = {}) {
 // 且排在稳定路径之后，避免误选为默认。
 // 从 master URL 推导档位 URL。央视 h5e/enc 路径结构固定：
 //   .../asp/h5e/hls/main/0303000a/3/default/<guid>/main.m3u8?maxbr=...&contentid=...
-// 档位 URL 把 /main/ 换成 /<code>/，文件名 main.m3u8 换成 <code>.m3u8，保留查询串。
+// 档位 URL 把路径中的 /hls/main/ 换成 /hls/<code>/，末尾 main.m3u8 换成 <code>.m3u8。
+// 关键修正（2026-12-04）：
+//   1) 旧正则 /\/main\/[^/]*$/ 只匹配路径最末段，但 master 的 /main/ 在路径中间
+//      （/hls/main/<ch>/<pid>/<guid>/main.m3u8），永远匹配不到 → 所有档位都退化成
+//      原始 master URL，客户端按 URL 去重后只剩 1 条，表现为"有数据但客户端不显示"。
+//   2) 档位 URL 不能携带 master 的 maxbr/contentid 查询串：实测带查询串返回 403，
+//      去掉后返回 200（6503 bytes 的 EXT-X-MEDIA-SEQUENCE 列表）。
 function tierUrlFromMaster(masterUrl, code) {
   try {
     const u = new URL(masterUrl);
-    u.pathname = u.pathname.replace(/\/main\/[^/]*$/, `/${code}/${code}.m3u8`);
+    let path = u.pathname;
+    // /hls/main/.../main.m3u8 → /hls/<code>/.../<code>.m3u8
+    if (path.includes('/hls/main/')) {
+      path = path.replace('/hls/main/', `/hls/${code}/`);
+    } else {
+      // 兜底：无 /hls/main/ 时，替换路径最末的 main.m3u8 所在目录段
+      path = path.replace(/\/main\//, `/${code}/`);
+    }
+    path = path.replace(/\/main\.m3u8$/, `/${code}.m3u8`);
+    // 档位 URL 不带 master 的查询串（实测带 maxbr/contentid 返回 403）
+    u.pathname = path;
+    u.search = '';
     return u.toString();
   } catch (e) { return null; }
 }
