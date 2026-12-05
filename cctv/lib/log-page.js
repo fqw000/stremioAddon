@@ -68,7 +68,7 @@ var QCFG=new URLSearchParams(location.search).get('cfg')||'';
 var CFG=SEG||QCFG;
 var esc=function(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')};
 var lastSeq=0,paused=false;
-function url(p){p=p||new URLSearchParams();var base=CFG?'/'+encodeURIComponent(CFG)+'/api/logs':'/api/logs';return base+(p.toString()?'?'+p.toString():'')}
+function url(p){p=p||new URLSearchParams();var seg=CFG?(/^[\[{]/.test(CFG)?encodeURIComponent(CFG):CFG):'';var base=seg?'/'+seg+'/api/logs':'/api/logs';return base+(p.toString()?'?'+p.toString():'')}
 function localTime(ts){var d=new Date(ts);return d.toTimeString().slice(0,12)}
 function readCfg(){try{var s=CFG;if(!/^[\[{]/.test(s)){s=decodeURIComponent(s)}return JSON.parse(s)}catch(e){return null}}
 function cfgBar(){var c=readCfg();if(!c){$('cfgbar').textContent='配置：进程级日志或客户端未提供配置';return}

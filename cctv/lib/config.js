@@ -207,7 +207,7 @@ function buildManifest(baseManifest, cfg) {
   const c = normalize(cfg);
   // 客户端按 version 判断是否刷新 manifest；ttid/movie 支持变更后必须递增，
   // 否则 NuvioTV/Stremio 仍持旧 manifest（types 无 movie），不会为电影条目请求本 addon。
-  out.version = '3.7.1';
+  out.version = '3.7.2';
   out.catalogs = (out.catalogs || []).filter(cat => c.catalogs[cat.id] !== false);
   // stream 总开关关闭时，manifest 不再声明 stream 资源，Stremio 不会向 addon 请求 stream
   if (!c.streamEnabled) {
