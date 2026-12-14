@@ -1,0 +1,13 @@
+# Cloudflare Workers 部署配置（把本目录作为项目根）
+name = "cnav-addon"
+main = "cf-worker.js"
+compatibility_date = "2025-01-01"
+compatibility_flags = ["nodejs_compat"]   # catalog.json 作为模块导入需要
+
+# catalog.json 3MB，作为模块内联进 bundle（wrangler 会自动打包 import 的 JSON/JS）
+# 若超过免费版脚本体积上限，改为放 KV：把 cf-worker.js 里的 `import catalog` 换成
+#   const catalog = await env.CNAV_CATALOG.get('catalog.json', 'json')
+# 并在下方绑定 KV namespace。
+# [[kv_namespaces]]
+# binding = "CNAV_CATALOG"
+# id = "<你的 KV namespace id>"
