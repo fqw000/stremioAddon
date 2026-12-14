@@ -481,6 +481,37 @@ function parseEpisodes(html) {
 // 央视单集页（VIDE）本身不列出其它集，但 videoinfoByGuid 可按 guid 取到 album_id，
 // 再由 getVideoListByAlbumIdNew 分页拉全部分集（每集带缩略图）。
 // 此能力对纪录片/电视剧/4K 等全部内容通用，是"搜索进入只有 1 集"问题的根治手段。
+
+// 从分集标题提取集数，如 "《绝密使命》 第1集" → 1、"第32集（大结局）" → 32。
+// 无法解析返回 null（纪录片等非"第N集"标题保持原顺序）。
+function parseEpisodeNumber(title) {
+  if (!title) return null;
+  const m = String(title).match(/第\s*(\d+)\s*集/);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+// 按集数升序稳定排序，并对同一集数去重（央视会把同一集的新旧版本分别放入列表，
+// ID 不同但标题同为"第N集"）。同集数时优先保留 guid === preferredGuid 的条目，
+// 即用户入口对应的那一集；否则保留先出现的。
+// 仅当全部分集都能解析出集数时才处理，避免破坏纪录片/特别节目等非标准标题顺序。
+function sortEpisodesByNumber(episodes, preferredGuid) {
+  if (!Array.isArray(episodes) || episodes.length < 2) return episodes;
+  const indexed = episodes.map((ep, i) => ({ ep, i, num: parseEpisodeNumber(ep.title) }));
+  if (indexed.some(x => x.num == null)) return episodes;
+
+  const byNumber = new Map();
+  for (const x of indexed) {
+    const prev = byNumber.get(x.num);
+    if (!prev) { byNumber.set(x.num, x); continue; }
+    const prevIsPreferred = prev.ep.guid && prev.ep.guid === preferredGuid;
+    const curIsPreferred = x.ep.guid && x.ep.guid === preferredGuid;
+    if (curIsPreferred && !prevIsPreferred) byNumber.set(x.num, x);
+  }
+  return Array.from(byNumber.values())
+    .sort((a, b) => (a.num - b.num) || (a.i - b.i))
+    .map(x => x.ep);
+}
+
 async function expandAlbumFromApi(guid, serviceId) {
   if (!guid) return null;
   let info;
@@ -542,11 +573,14 @@ async function expandAlbumFromApi(guid, serviceId) {
     }
   }
   if (episodes.length <= 1) return null;
-  return { episodes, info, total, albumId };
+  // 央视 API 会把补录的第 1 集追加在末页末尾（info.order = tnum + 1），
+  // 导致输出从第 2 集开始、第 1 集排末位。此处按标题集数归位并对同集数去重。
+  const ordered = sortEpisodesByNumber(episodes, guid);
+  return { episodes: ordered, info, total: ordered.length, albumId };
 }
 
 async function getAlbumMeta(url) {
-  const cacheKey = 'album:v3:' + url;
+  const cacheKey = 'album:v4:' + url;
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
@@ -597,7 +631,7 @@ async function getAlbumMeta(url) {
 // 4K 单集页本身没有静态分集列表，需先由 guid 换 album_id，再分页拉取完整分集。
 // 返回与 getAlbumMeta 相同结构，episodes 额外带 image（每集缩略图）与 guid。
 async function get4KAlbumMeta(url) {
-  const cacheKey = 'album4k:v1:' + url;
+  const cacheKey = 'album4k:v2:' + url;
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
