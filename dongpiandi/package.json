@@ -5,7 +5,8 @@
   "scripts": {
     "vercel-dev": "vercel dev",
     "deploy": "vercel --prod",
-    "test": "node health.js"
+    "test": "node health.js",
+    "test:hls": "node scripts/test-hls.mjs"
   },
   "devDependencies": {
     "vercel": "^63.1.0"

@@ -6,6 +6,8 @@
  *   GET /catalog/:type/:id[/<extras>].json[?cfg=...]
  *   GET /meta/:type/:id.json[?cfg=...]
  *   GET /stream/:type/:id.json[?cfg=...]
+ *   GET /hls?url=<encoded>&src=<srcId>       （HLS 去广告清洗，供播放器拉取）
+ *   GET /debug/hls-clean?url=...&src=...     （HLS 清洗诊断）
  *   GET /debug/cache
  *   GET /debug/version
  *
@@ -23,6 +25,7 @@ import { fetchCatalog, fetchDetail, fetchEpisodes, resolveStream, searchVideos, 
 import { getCacheStats } from './cache.js';
 import { decodeBase64Url } from './helper.js';
 import { resolveImdbToVod } from './imdb-resolver.js';
+import { cleanHls, buildCleanUrl } from './hls/cleaner.js';
 
 
 const log = createLogger('Handler');
@@ -54,7 +57,11 @@ export async function handleRequest(request, env, ctx) {
     if (metaMatch) return await handleMeta(metaMatch[1], metaMatch[2]);
 
     const streamMatch = pathname.match(/^\/stream\/(movie|series)\/([^/]+)\.json$/);
-    if (streamMatch) return await handleStream(streamMatch[1], streamMatch[2]);
+    if (streamMatch) return await handleStream(streamMatch[1], streamMatch[2], request);
+
+    // ===== HLS 去广告（必须在通用 404 之前）=====
+    if (pathname === '/hls') return await handleHls(url, request);
+    if (pathname === '/debug/hls-clean') return await handleDebugHlsClean(url, request);
 
     // ===== Debug =====
     if (pathname === '/debug/cache') return jsonResponse(getCacheStats());
@@ -319,7 +326,111 @@ function debugStream(parsed, routeType, reason, extra = {}) {
 }
 
 
-async function handleStream(routeType, rawEncodedId) {
+// ==========================================
+// HLS 去广告
+// ==========================================
+
+/** addon 对外基址：优先环境变量，否则用本次请求的 origin */
+function addonBase(request) {
+  if (typeof process !== 'undefined' && process.env?.ADDON_BASE_URL) {
+    return String(process.env.ADDON_BASE_URL).replace(/\/$/, '');
+  }
+  return new URL(request.url).origin;
+}
+
+/** 懂片帝单源配置：UA / Referer / 超时 / 重试 */
+function hlsSourceCfg() {
+  return {
+    ua: CONFIG.USER_AGENT,
+    referer: `https://${CONFIG.BASE_DOMAIN}/`,
+    timeoutMs: CONFIG.REQUEST_TIMEOUT,
+    retries: 1,
+  };
+}
+
+/**
+ * GET /hls?url=<encoded>&src=<srcId>
+ * 与 catvod 一致：fetch 失败时 307 重定向到原始 URL（宁可看到广告，也不能播不了）
+ */
+async function handleHls(url, request) {
+  const target = url.searchParams.get('url');
+  if (!target) {
+    return new Response('#EXTM3U\n# error: url required', {
+      status: 400,
+      headers: { 'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8', 'Access-Control-Allow-Origin': '*' },
+    });
+  }
+  const src = url.searchParams.get('src') || 'dpd';
+
+  try {
+    const r = await cleanHls(String(target), src, {
+      addonBaseUrl: addonBase(request),
+      sourceCfg: hlsSourceCfg(),
+    });
+
+    if (r.type === 'error') {
+      log.warn(`[hls] fetch failed, redirect to original URL (未过滤广告): ${target}`);
+      return new Response(null, {
+        status: 307,
+        headers: {
+          'Location': String(target),
+          'X-HLS-Degraded': '1',
+          'X-HLS-Error': String(r.reason || 'fetch-failed').slice(0, 200),
+          'Access-Control-Allow-Origin': '*',
+        },
+      });
+    }
+
+    const headers = {
+      'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      'Access-Control-Allow-Origin': '*',
+    };
+    if (r.degraded) {
+      headers['X-HLS-Degraded'] = '1';
+      if (r.reason) headers['X-HLS-Reason'] = String(r.reason).slice(0, 200);
+    }
+    log.info(`[hls] ${src} type=${r.type} risk=${r.risk || '-'} hits=${r.hits.length} degraded=${!!r.degraded}`);
+    return new Response(r.cleaned || '#EXTM3U\n', { headers });
+  } catch (e) {
+    log.error(`[hls] /hls uncaught: ${e.message}`);
+    return new Response(null, {
+      status: 307,
+      headers: { 'Location': String(target), 'X-HLS-Degraded': '1', 'Access-Control-Allow-Origin': '*' },
+    });
+  }
+}
+
+/** GET /debug/hls-clean?url=...&src=... —— 诊断用，返回 JSON */
+async function handleDebugHlsClean(url, request) {
+  const target = url.searchParams.get('url');
+  if (!target) return jsonResponse({ error: 'url required' });
+  const src = url.searchParams.get('src') || 'dpd';
+
+  const r = await cleanHls(String(target), src, {
+    addonBaseUrl: addonBase(request),
+    sourceCfg: hlsSourceCfg(),
+  });
+
+  return jsonResponse({
+    url: target,
+    src,
+    type: r.type,
+    risk: r.risk,
+    degraded: !!r.degraded,
+    reason: r.reason || null,
+    hits: r.hits,
+    originalLength: r.original.length,
+    cleanedLength: r.cleaned.length,
+    originalSegments: (r.original.match(/^#EXTINF/gm) || []).length,
+    cleanedSegments: (r.cleaned.match(/^#EXTINF/gm) || []).length,
+    originalHead: r.original.slice(0, 800),
+    cleanedHead: r.cleaned.slice(0, 800),
+    fetchAttempts: r.fetchAttempts || [],
+  });
+}
+
+async function handleStream(routeType, rawEncodedId, request) {
   if (CONFIG.ENABLE_STREAM === false) {
     log.info('stream disabled by config');
     return jsonResponse({ streams: [] });
@@ -395,12 +506,15 @@ async function handleStream(routeType, rawEncodedId) {
     return true;
   });
 
+  const cleanBase = addonBase(request);
   const streams = validLines.map(line => {
-    const isHls = line.url.includes('.m3u8');
+    const isHls = /\.m3u8(\?|$)/i.test(line.url);
+    // HLS 线路统一走 /hls 清洗；非 m3u8（如 resolve 出的 mp4 直链）保持原样
+    const playUrl = isHls ? buildCleanUrl(cleanBase, line.url, 'dpd') : line.url;
     return {
       name: movieName,
       title: line.name,
-      url: line.url,
+      url: playUrl,
       behaviorHints: {
         notWebReady: false,
         bingeGroup: `dpd-${parsed.vodId}-${line.playFrom || line.name}`,
@@ -408,6 +522,10 @@ async function handleStream(routeType, rawEncodedId) {
       ...(isHls ? { type: 'hls' } : {}),
     };
   });
+
+  if (cleanBase) {
+    log.info(`[hls] ${streams.filter(s => s.type === 'hls').length}/${streams.length} 条线路接入去广告清洗 (base=${cleanBase})`);
+  }
 
   // 根据 URL 域名判断实际模式
   let mode = CONFIG.SESSION_COOKIE ? 'Cookie' : '匿名';

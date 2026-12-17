@@ -20,6 +20,7 @@ function resourceLabel(path = '') {
   if (path.startsWith('/catalog/')) return '目录';
   if (path.startsWith('/meta/')) return '详情';
   if (path.startsWith('/stream/')) return '播放源';
+  if (path.startsWith('/hls')) return 'HLS去广告';
   if (path.startsWith('/subtitles/')) return '字幕';
   if (path.startsWith('/debug/')) return '健康检查';
   return '请求';
